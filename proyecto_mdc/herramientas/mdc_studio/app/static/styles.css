@@ -288,3 +288,6 @@ table.t.sel tr[data-i]{cursor:pointer}table.t.sel tr.on td{background:var(--acc2
 #syncbar button{flex:none}
 @media (max-width:1300px){.trazwrap{grid-template-columns:1fr}.trazdet{position:static;max-height:none}.flujo{grid-template-columns:repeat(2,1fr)}}
 .trazdet table.t{font-size:11px}.trazdet table.t td,.trazdet table.t th{padding:4px 5px}
+.flujocard{border:2px solid var(--acc)}
+button.big{font-size:14px;padding:7px 18px}
+.pasosok{margin:4px 0 6px;padding-left:20px;font-size:12px;line-height:1.6}

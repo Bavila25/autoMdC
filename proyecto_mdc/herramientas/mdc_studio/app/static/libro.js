@@ -2,7 +2,7 @@
    Anexo 7 y trazabilidad. La lógica vive en herramientas/*.py; aquí solo se muestra y se decide. */
 'use strict';
 
-const L = { estado: null, poll: null, filtroProp: 'se propaga', filtroImp: true, traz: null, trazSel: null, trazFiltro: { mdc: '', q: '' } };
+const L = { estado: null, poll: null, origen: 'IND', forzar: new Set(), filtroProp: 'se propaga', filtroImp: true, traz: null, trazSel: null, trazFiltro: { mdc: '', q: '' } };
 
 /* ---------------------------------------------------------------- utilidades comunes */
 async function libroEstado() { L.estado = await api('/api/libro/estado'); return L.estado; }
@@ -52,12 +52,13 @@ function enlazarIr(box) {
 async function renderLibro() {
   const box = $('#libroView');
   if (!box.innerHTML) box.innerHTML = '<div class="empty">Cargando…</div>';
-  const [e, rev, prop] = await Promise.all([libroEstado(), resultado('revision'), resultado('propagacion')]);
+  const [e, rev, prop, flujo] = await Promise.all([libroEstado(), resultado('revision'), resultado('propagacion'), resultado('flujo')]);
   let h = '<div class="pgrid">';
+  h += flujoHtml(e, flujo);
   h += `<div class="card span12 intro"><h2>El libro: 6 MdC con el Independiente (IND) como maestro</h2>
     <p>Edite el IND en Excel y súbalo en <b>Archivos</b> (el anterior queda como línea base), o edítelo aquí en la grilla.
     Esta vista le dice qué otros MdC se mueven solos por vínculo, cuáles hay que actualizar y le propone los cambios.
-    Nada se escribe en los xlsx hasta «Guardar versión».</p><div class="tareaslot">${tareaHtml(['revision', 'linea_base', 'propagacion'])}</div></div>`;
+    Nada se escribe en los xlsx hasta «Guardar versión».</p><div class="tareaslot">${tareaHtml(['revision', 'linea_base', 'propagacion', 'flujo'])}</div></div>`;
 
   /* ---- 1. revisión */
   h += `<div class="card span12"><h2>1 · ¿Está consistente el libro? <span class="sub">${rev ? `revisado ${fechaCorta(rev.fecha)} · fuente: ${esc(rev.fuente)}` : 'aún no revisado'}</span></h2>
@@ -74,22 +75,35 @@ async function renderLibro() {
   box.innerHTML = h + '</div>';
 
   enlazarIr(box);
+  enlazarFlujo(e);
+  $('#pOrigen').onchange = ev => { L.origen = ev.target.value; L.forzar.clear(); renderLibro(); };
+  box.querySelectorAll('[data-forzar]').forEach(cb => cb.onchange = () => {
+    cb.checked ? L.forzar.add(cb.dataset.forzar) : L.forzar.delete(cb.dataset.forzar);
+    const b = $('#btnPropReg'); if (b) b.textContent = textoRegistrar(prop);
+  });
+  const fa = $('#forzarTodos'); if (fa) fa.onchange = () => {
+    box.querySelectorAll('[data-forzar]').forEach(cb => { cb.checked = fa.checked; fa.checked ? L.forzar.add(cb.dataset.forzar) : L.forzar.delete(cb.dataset.forzar); });
+    const b = $('#btnPropReg'); if (b) b.textContent = textoRegistrar(prop);
+  };
   $('#btnRevisar').onclick = () => lanzar('/api/libro/revisar', { fuente: $('#revFuente').value }, 'libro');
   const imp = $('#soloImpacto'); if (imp) imp.onchange = () => { L.filtroImp = imp.checked; renderLibro(); };
   const bb = $('#btnBase'); if (bb) bb.onclick = () => {
     const ruta = $('#baseSel').value;
-    if (!confirm('Fijar como línea base del IND:\n' + $('#baseSel').selectedOptions[0].textContent + '\n\nLos cambios se miden contra este archivo.')) return;
-    lanzar('/api/libro/base', { ruta }, 'libro');
+    if (!confirm(`Fijar como línea base de ${L.origen}:\n` + $('#baseSel').selectedOptions[0].textContent + '\n\nLos cambios se miden contra este archivo.')) return;
+    lanzar('/api/libro/base', { ruta, origen: L.origen }, 'libro');
   };
-  const bp = $('#btnPropRev'); if (bp) bp.onclick = () => lanzar('/api/libro/propagar/revisar',
-    { hojas: $('#pHojas').value, excluir_hojas: $('#pExcl').value, destinos: $('#pDest').value }, 'libro');
+  const bp = $('#btnPropRev'); if (bp) bp.onclick = () => { L.forzar.clear(); lanzar('/api/libro/propagar/revisar',
+    { origen: L.origen, hojas: $('#pHojas').value, excluir_hojas: $('#pExcl').value, destinos: $('#pDest').value }, 'libro'); };
   const fp = $('#filtroProp'); if (fp) fp.onchange = () => { L.filtroProp = fp.value; renderLibro(); };
   const br = $('#btnPropReg'); if (br) br.onclick = async () => {
     const n = Object.values(prop.propagables).reduce((a, b) => a + b, 0);
-    if (!confirm(`Se registrarán ${n} celdas en el registro de cambios (una entrada por MdC y hoja).\nNo se escribe ningún xlsx: después «Guardar versión» y «Recalcular».\nCada entrada se puede deshacer. ¿Continuar?`)) return;
+    const forzar = [...L.forzar].map(x => x.split('|'));
+    if (!confirm(`Se registrarán ${n} celdas que se propagan` + (forzar.length ? ` y ${forzar.length} conflictos marcados (se sobrescriben con el valor de ${prop.origen || 'IND'})` : '')
+      + ` en el registro de cambios (una entrada por MdC y hoja).\nNo se escribe ningún xlsx: después «Actualizar todo» (o Guardar versión y Recalcular).\nCada entrada se puede deshacer. ¿Continuar?`)) return;
     try {
-      const r = await api('/api/libro/propagar/registrar', { method: 'POST', body: JSON.stringify({}) });
-      toast(`Registradas ${r.entradas.reduce((a, x) => a + x.celdas, 0)} celdas en ${r.entradas.length} entradas` + (r.omitidas.length ? ` · ${r.omitidas.length} omitidas (matriciales)` : ''));
+      const r = await api('/api/libro/propagar/registrar', { method: 'POST', body: JSON.stringify({ forzar }) });
+      L.forzar.clear();
+      toast(`Registradas ${r.entradas.reduce((a, x) => a + x.celdas, 0)} celdas en ${r.entradas.length} entradas` + (r.omitidas.length ? ` · ${r.omitidas.length} omitidas (matriciales)` : '') + (r.no_forzables.length ? ` · ${r.no_forzables.length} no se pudieron forzar` : ''));
       await loadEstado(); renderLibro();
     } catch (err) { toast(err.message, true); }
   };
@@ -154,38 +168,92 @@ function grafoHtml(g) {
   return h + '</table></div></div>';
 }
 
+function textoRegistrar(prop) {
+  const total = Object.values(prop.propagables).reduce((a, x) => a + x, 0);
+  return `Registrar ${NF0.format(total)} celdas` + (L.forzar.size ? ` + ${L.forzar.size} conflictos marcados` : '') + ' en el registro';
+}
+
 function propagacionHtml(e, prop) {
-  const b = e.base;
-  let h = `<div class="card span12"><h2>3 · Propagar cambios del IND a los otros 5 <span class="sub">solo donde el destino estaba igual al IND; lo propio de cada escenario queda como conflicto</span></h2>`;
-  h += `<div class="pasos"><div class="paso"><span class="n">a</span><div><b>Línea base del IND</b> (cómo estaba antes de editar)<br>
+  const O = L.origen, b = e.bases[O], cands = e.candidatos_base[O] || [];
+  const dest = e.codigos.filter(c => c !== O).join(', ');
+  let h = `<div class="card span12"><h2>3 · Propagar cambios de un MdC a los otros 5 <span class="sub">solo donde el destino estaba igual al origen; lo propio de cada escenario queda como conflicto</span></h2>`;
+  h += `<div class="acc"><b>Origen</b> <select id="pOrigen" class="sel">${e.codigos.map(c => `<option value="${c}" ${c === O ? 'selected' : ''}>${c}${c === e.maestro ? ' · maestro' : ''}</option>`).join('')}</select>
+    <span class="hint">${O === e.maestro ? 'El Independiente es el maestro.' : `Cambio hecho primero en ${O}: se lleva a ${dest} (incluido el IND).`}
+    ${O === 'T123' ? ' Desde T123 se propagan sueldos y FTE (hasta la columna L) pero no las columnas corridas de Dimensionamiento.' : ''}</span></div>`;
+  h += `<div class="pasos"><div class="paso"><span class="n">a</span><div><b>Línea base de ${O}</b> (cómo estaba antes de editar)<br>
     ${b ? `<span class="hint">${esc(b.archivo)} · fijada ${fechaCorta(b.fecha)} · ${NF0.format(b.celdas)} celdas</span>` : '<span class="hint" style="color:var(--err)">Sin línea base.</span>'}
-    <div class="acc"><select id="baseSel" class="sel">${e.candidatos_base.map(c => `<option value="${esc(c.ruta)}">${esc(c.titulo)}</option>`).join('')}</select>
-    <button id="btnBase" ${ocupado() ? 'disabled' : ''}>Fijar línea base</button></div>
-    <span class="hint">Al subir un IND nuevo en Archivos, el anterior queda en <i>retirados</i>: elíjalo aquí como base.</span></div></div>`;
+    <div class="acc"><select id="baseSel" class="sel">${cands.map(c => `<option value="${esc(c.ruta)}">${esc(c.titulo)}</option>`).join('')}</select>
+    <button id="btnBase" ${ocupado() || !cands.length ? 'disabled' : ''}>Fijar línea base</button></div>
+    <span class="hint">Al subir un ${O} nuevo en Archivos, el anterior queda en <i>retirados</i>: elíjalo aquí como base.</span></div></div>`;
   h += `<div class="paso"><span class="n">b</span><div><b>Revisar qué se propagaría</b> (no escribe nada)
     <div class="acc"><input id="pHojas" class="inp" placeholder="Solo hojas (coma)"><input id="pExcl" class="inp" placeholder="Excluir hojas (coma)"><input id="pDest" class="inp" placeholder="Solo destinos (BLQ,B12…)">
     <button id="btnPropRev" class="primary" ${!b || ocupado() ? 'disabled' : ''}>Revisar</button></div>
-    <span class="hint">Ej. solo el interruptor de IA: «Costos Relacionados,ITO Palancas,CANALES Palancas». No se propagan hojas del Anexo, Hoja1..3 ni las filas corridas de T123.</span></div></div>`;
-  h += `<div class="paso"><span class="n">c</span><div><b>Registrar y guardar</b>: las celdas «se propaga» pasan al Registro (reversibles). Luego <b>Guardar versión</b> y <b>Recalcular</b>; los reportes y el Anexo pueden usar esa versión como fuente.</div></div></div>`;
+    <span class="hint">Ej. solo sueldos: «Dimensionamiento». Solo el interruptor de IA: «Costos Relacionados,ITO Palancas,CANALES Palancas». No se propagan hojas del Anexo ni Hoja1..3.</span></div></div>`;
+  h += `<div class="paso"><span class="n">c</span><div><b>Registrar</b>: las celdas «se propaga» (y los conflictos que marque) pasan al Registro, reversibles. Luego <b>Actualizar todo</b> (arriba) recalcula los MdC y rehace el Anexo 7.</div></div></div>`;
   if (!prop) return h + '</div>';
+  const po = prop.origen || 'IND';
   const estados = ['se propaga', 'ya estaba igual', 'conflicto: valor propio del escenario', 'conflicto: falta vínculo en destino', 'fila corrida T123 (manual)'];
-  h += `<h3>Resultado ${fechaCorta(prop.fecha)} · ${NF0.format(prop.n_cambios)} celdas cambiaron en el IND <span class="sub">base ${esc(prop.base ? prop.base.archivo : '')}</span></h3>`;
+  h += `<h3>Resultado ${fechaCorta(prop.fecha)} · origen <b>${esc(po)}</b> · ${NF0.format(prop.n_cambios)} celdas cambiaron <span class="sub">base ${esc(prop.base ? prop.base.archivo : '')}</span></h3>`;
   if (prop.n_cambios) {
     h += `<p class="hint">Por hoja: ${prop.por_hoja.map(([hh, n]) => `${esc(hh)} (${n})`).join(' · ')}</p>`;
     h += `<div class="scroll"><table class="t"><tr><th>Destino</th>${estados.map(x => `<th>${esc(x)}</th>`).join('')}</tr>`;
     for (const [d, c] of Object.entries(prop.conteo)) h += `<tr><td><b>${esc(d)}</b></td>${estados.map(x => `<td class="${c[x] && x.startsWith('conflicto') ? 'warn' : c[x] && x === 'se propaga' ? 'okc' : ''}">${c[x] || ''}</td>`).join('')}</tr>`;
     h += '</table></div>';
-    const total = Object.values(prop.propagables).reduce((a, x) => a + x, 0);
+    const nconf = prop.filas.filter(f => f[3] === 'conflicto: valor propio del escenario').length;
     h += `<div class="acc">${prop.registrado ? `<span class="badge verde">Registrado ${fechaCorta(prop.registrado.fecha)}: ${prop.registrado.entradas.length} entradas</span> <button onclick="setView('panel');setTimeout(()=>$('#registro')?.scrollIntoView(),300)">Ver registro</button>`
-      : `<button id="btnPropReg" class="primary" ${total ? '' : 'disabled'}>Registrar ${NF0.format(total)} celdas en el registro</button>`}
-      <span class="hint">Ver filas:</span> <select id="filtroProp" class="sel">${['todas', ...estados].map(x => `<option ${x === L.filtroProp ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>`;
+      : `<button id="btnPropReg" class="primary">${textoRegistrar(prop)}</button>`}
+      <span class="hint">Ver filas:</span> <select id="filtroProp" class="sel">${['todas', ...estados].map(x => `<option ${x === L.filtroProp ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+      ${nconf && !prop.registrado ? `<span class="hint">Hay ${nconf} conflictos: elija «conflicto: valor propio del escenario» para revisarlos y marcar los que deben tomar el valor de ${esc(po)}.</span>` : ''}</div>`;
     const filas = prop.filas.filter(f => L.filtroProp === 'todas' || f[3] === L.filtroProp);
-    h += '<div class="scroll tall"><table class="t"><tr><th>Destino</th><th>Hoja</th><th>Celda</th><th>Estado</th><th style="text-align:left">IND antes</th><th style="text-align:left">IND ahora</th><th style="text-align:left">Destino actual</th></tr>';
-    for (const f of filas.slice(0, 800)) h += `<tr><td>${esc(f[0])}</td><td>${esc(f[1])}</td><td>${irA(f[0], f[1], f[2])}</td><td>${esc(f[3])}</td>${[4, 5, 6].map(i => `<td style="text-align:left" class="mono">${esc(typeof f[i] === 'number' ? fmt(f[i]) : f[i] ?? '')}</td>`).join('')}</tr>`;
-    if (filas.length > 800) h += `<tr><td colspan="7" class="hint">… ${filas.length - 800} filas más</td></tr>`;
+    const marcable = f => !prop.registrado && f[3] === 'conflicto: valor propio del escenario';
+    const hayMarc = filas.some(marcable);
+    h += `<div class="scroll tall"><table class="t"><tr>${hayMarc ? '<th title="Sobrescribir con el valor del origen"><input type="checkbox" id="forzarTodos"></th>' : ''}<th>Destino</th><th>Hoja</th><th>Celda</th><th>Estado</th><th style="text-align:left">${esc(po)} antes</th><th style="text-align:left">${esc(po)} ahora</th><th style="text-align:left">Destino actual</th></tr>`;
+    for (const f of filas.slice(0, 800)) {
+      const k = `${f[0]}|${f[1]}|${f[2]}`;
+      h += `<tr>${hayMarc ? `<td>${marcable(f) ? `<input type="checkbox" data-forzar="${esc(k)}" ${L.forzar.has(k) ? 'checked' : ''}>` : ''}</td>` : ''}<td>${esc(f[0])}</td><td>${esc(f[1])}</td><td>${irA(f[0], f[1], f[2])}</td><td>${esc(f[3])}</td>${[4, 5, 6].map(i => `<td style="text-align:left" class="mono">${esc(typeof f[i] === 'number' ? fmt(f[i]) : f[i] ?? '')}</td>`).join('')}</tr>`;
+    }
+    if (filas.length > 800) h += `<tr><td colspan="8" class="hint">… ${filas.length - 800} filas más</td></tr>`;
     h += '</table></div>';
   }
   return h + '</div>';
+}
+
+/* ---------------------------------------------------------------- «Actualizar todo» */
+function flujoHtml(e, f) {
+  const pend = Object.entries(e.pendientes || {});
+  const corriendo = e.tarea.running && e.tarea.tipo === 'flujo';
+  let h = `<div class="card span12 flujocard"><h2>Actualizar todo: MdC → servicios → Anexo 7
+    <span class="sub">guarda el registro como versión, recalcula los 6 MdC (cada uno rehace su hoja de servicio) y arma el Anexo: 02 ← IND · 03 ← BLQ · 04 ← B12 + B13 + B23 · 05 ← T123</span></h2>
+    <div class="acc"><span>${pend.length ? `Cambios en el registro: ${pend.map(([c, n]) => `<b>${esc(c)}</b> ${n}`).join(' · ')}` : 'Sin cambios en el registro (se usan los archivos subidos tal cual).'}</span></div>
+    <div class="acc"><label class="hint">Anexo base <select id="flAnexo" class="sel">${e.anexos.map(a => `<option>${esc(a)}</option>`).join('') || '<option value="">— suba el Anexo en Archivos —</option>'}</select></label>
+      <label class="hint">Deflactores negativos <select id="flDefl" class="sel"><option value="informar">Informar</option><option value="cero">Llevar a 0% (decisión comercial)</option></select></label>
+      <button id="btnFlujo" class="primary big" ${ocupado() || !e.anexos.length ? 'disabled' : ''}>${corriendo ? '⟳ Actualizando…' : '▶ Actualizar todo'}</button>
+      <span class="hint">${pend.length ? (e.libreoffice ? '≈ 5 min (recalcula con LibreOffice).' : 'Sin LibreOffice no se puede recalcular aquí.') : '≈ 30 s.'}</span></div>`;
+  if (f) {
+    h += `<h3>Última actualización ${fechaCorta(f.fecha)} · fuente ${esc(f.fuente)}</h3><ol class="pasosok">${f.pasos.map(p => `<li><b>${esc(p.paso)}</b> · ${esc(p.detalle)}</li>`).join('')}</ol>
+      <div class="acc">${desc(f.anexo_salida)} ${desc(f.registro)} <button onclick="setView('anexo')">Ver detalle en Anexo 7</button></div>`;
+    h += '<div class="scroll"><table class="t"><tr><th>Bloque</th><th>Hoja del Anexo</th><th>Filas</th><th>Celdas actualizadas</th><th>Líneas con Fee A1 distinto</th><th>Variación Fee A1</th><th style="text-align:left">Mayores variaciones</th></tr>';
+    for (const b of f.bloques) {
+      const top = [...b.lineas].sort((x, y) => Math.abs(y.var || 0) - Math.abs(x.var || 0)).slice(0, 3);
+      const rango = b.var_min == null ? '—' : b.var_min === b.var_max ? varPct(b.var_min) : `${varPct(b.var_min)} a ${varPct(b.var_max)}`;
+      h += `<tr><td><b>${esc(b.mdc)}</b></td><td>${esc(b.hoja)}</td><td>${esc(b.filas)}</td><td>${b.celdas || '—'}</td><td>${b.lineas.length || '—'}</td><td>${rango}</td>
+        <td style="text-align:left">${top.map(x => `${esc(x.id)} ${fmt(x.antes)} → ${fmt(x.despues)} (${varPct(x.var)})`).join(' · ')}</td></tr>`;
+    }
+    h += '</table></div><p class="hint">Variación respecto del Anexo base que subió. Si un bloque no cambia, su MdC no se movió con el cambio.</p>';
+  }
+  return h + '</div>';
+}
+const varPct = v => v == null ? '—' : (v > 0 ? '+' : '') + PCT.format(v);
+function enlazarFlujo(e) {
+  const b = $('#btnFlujo'); if (!b) return;
+  b.onclick = () => {
+    const pend = Object.entries(e.pendientes || {});
+    const defl = $('#flDefl').value;
+    if (defl === 'cero' && !confirm('Llevar a 0% los deflactores negativos baja el precio de los años siguientes respecto del MdC. ¿Continuar?')) return;
+    if (!confirm((pend.length ? `Se guardará una versión con los cambios del registro (${pend.map(([c, n]) => c + ' ' + n).join(', ')}), se recalcularán los 6 MdC` : 'No hay cambios en el registro: se usan los archivos subidos')
+      + ` y se generará el Anexo 7 desde «${$('#flAnexo').value}» (el base no se modifica). ¿Continuar?`)) return;
+    lanzar('/api/libro/actualizar-todo', { anexo: $('#flAnexo').value, deflactor: defl }, 'libro');
+  };
 }
 
 /* ================================================================ vista Anexo 7 */
@@ -332,17 +400,18 @@ function trazDetalle(r, i) {
 function mostrarSincronia(sheet, items) {
   const bar = $('#syncbar');
   const codes = [...new Set(items.flatMap(x => x.codes))];
-  bar.innerHTML = `<div><b>Editó el IND.</b> ${items.length === 1 ? `La celda ${esc(sheet)}!${esc(items[0].addr)} estaba` : `${items.length} celdas estaban`} igual en
-    <b>${esc(codes.join(', '))}</b>. Si es un cambio del maestro, conviene llevarlo también a ellos.
+  const origen = [...new Set(items.flatMap(x => x.origen || []))];
+  bar.innerHTML = `<div><b>Editó ${esc(origen.join(', '))}.</b> ${items.length === 1 ? `La celda ${esc(sheet)}!${esc(items[0].addr)} estaba` : `${items.length} celdas estaban`} igual en
+    <b>${esc(codes.join(', '))}</b>. ${origen.includes('IND') ? 'Si es un cambio del maestro, conviene llevarlo también a ellos.' : 'Si el cambio vale para todos, llévelo también a ellos' + (codes.includes('IND') ? ' (incluido el IND, el maestro).' : '.')}
     <span class="hint">${items.slice(0, 4).map(x => `${esc(x.addr)} → ${esc(x.codes.join(', '))}`).join(' · ')}${items.length > 4 ? ' …' : ''}</span></div>
-    <button id="syncSi" class="primary">Propagar a ${esc(codes.join(', '))}</button><button id="syncNo">Solo el IND</button>`;
+    <button id="syncSi" class="primary">Propagar a ${esc(codes.join(', '))}</button><button id="syncNo">Solo ${esc(origen.join(', '))}</button>`;
   bar.hidden = false;
   $('#syncNo').onclick = () => { bar.hidden = true; };
   $('#syncSi').onclick = async () => {
     bar.hidden = true;
     const cambios = items.map(x => ({ addr: x.addr, contenido: x.contenido, ambito: x.codes }));
     try {
-      const r = await api('/api/editar', { method: 'POST', body: JSON.stringify({ sheet, label: `Sincronía IND → ${codes.join(', ')}`, cambios }) });
+      const r = await api('/api/editar', { method: 'POST', body: JSON.stringify({ sheet, label: `Sincronía ${origen.join(', ')} → ${codes.join(', ')}`, cambios }) });
       toast(`Propagado a ${codes.join(', ')}: ${r.entrada ? r.entrada.cells.length : 0} celdas`);
       await afterEdit();
     } catch (e) { toast(e.message, true); }

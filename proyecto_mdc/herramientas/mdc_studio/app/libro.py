@@ -63,7 +63,6 @@ class Libro:
         self.ws = ws
         self.dir = os.path.join(ws.root, 'libro')
         os.makedirs(self.dir, exist_ok=True)
-        self.base_pkl = os.path.join(self.dir, f'linea_base_{MAESTRO}.pkl')
         self.lock = threading.Lock()
         self.job = {'tipo': None, 'running': False, 'msg': '', 'log': [], 'error': None, 'inicio': None, 'fin': None}
         self._propagacion = None   # último resultado de detectar (con ediciones), en memoria
@@ -208,21 +207,36 @@ class Libro:
         sin_vinculo = [c for c in RL.MDC if c != MAESTRO and c not in siguen]
         return {'aristas': lista, 'maestro': MAESTRO, 'siguen_por_vinculo': siguen, 'sin_vinculo': sin_vinculo}
 
-    # ================================================================== 1b. propagación desde el maestro
-    def base_info(self):
-        if not os.path.exists(self.base_pkl):
+    # ================================================================== 1b. propagación desde un MdC origen (IND por defecto)
+    def _origen(self, origen):
+        origen = origen or MAESTRO
+        if origen not in CODIGOS:
+            raise ValueError(f'Origen no válido: {origen}')
+        return origen
+
+    def _base_pkl(self, origen):
+        return os.path.join(self.dir, f'linea_base_{origen}.pkl')
+
+    def base_info(self, origen=None):
+        pkl = self._base_pkl(self._origen(origen))
+        if not os.path.exists(pkl):
             return None
-        b = PC.cargar_base(self.base_pkl)
+        b = PC.cargar_base(pkl)
         return {'archivo': b['archivo'], 'fecha': b['fecha'],
                 'celdas': sum(len(x) for x in b['celdas'].values())}
 
-    def candidatos_base(self):
-        """Archivos del maestro que pueden servir de línea base: el actual y los retirados."""
+    def bases(self):
+        return {c: self.base_info(c) for c in CODIGOS}
+
+    def candidatos_base(self, origen=None):
+        """Archivos del origen que pueden servir de línea base: el actual y los retirados del mismo escenario."""
+        from .archivos import _escenario_de
+        origen = self._origen(origen)
         ws = self.ws
         out = []
-        m = next((x for x in ws.mdcs if x['code'] == MAESTRO), None)
+        m = next((x for x in ws.mdcs if x['code'] == origen), None)
         if m:
-            out.append({'ruta': 'actual', 'titulo': f'IND actual · {m["file"]}'})
+            out.append({'ruta': 'actual', 'titulo': f'{origen} actual · {m["file"]}'})
         ret = os.path.join(ws.orig_dir, '_retirados')
         if os.path.isdir(ret):
             for lote in sorted(os.listdir(ret), reverse=True):
@@ -230,56 +244,67 @@ class Libro:
                 if not os.path.isdir(d):
                     continue
                 for f in sorted(os.listdir(d)):
-                    if 'independiente' in f.lower() and f.lower().endswith(('.xlsx', '.xlsm')):
-                        out.append({'ruta': f'_retirados/{lote}/{f}', 'titulo': f'IND retirado el {lote} · {f}'})
+                    if f.lower().endswith(('.xlsx', '.xlsm')) and _escenario_de(ws, f) == origen:
+                        out.append({'ruta': f'_retirados/{lote}/{f}', 'titulo': f'{origen} retirado el {lote} · {f}'})
         return out
 
-    def _ruta_base(self, ruta):
+    def todos_candidatos(self):
+        return {c: self.candidatos_base(c) for c in CODIGOS}
+
+    def _ruta_base(self, origen, ruta):
         ws = self.ws
         if ruta in (None, '', 'actual'):
-            m = next((x for x in ws.mdcs if x['code'] == MAESTRO), None)
+            m = next((x for x in ws.mdcs if x['code'] == origen), None)
             if not m:
-                raise ValueError('No hay Independiente en el espacio de trabajo.')
+                raise ValueError(f'No hay {origen} en el espacio de trabajo.')
             return m['path']
-        validas = {c['ruta'] for c in self.candidatos_base()}
+        validas = {c['ruta'] for c in self.candidatos_base(origen)}
         if ruta not in validas:
             raise ValueError('Línea base no válida.')
         return os.path.join(ws.orig_dir, *ruta.split('/'))
 
-    def fijar_base(self, ruta):
-        path = self._ruta_base(ruta)
-        self.lanzar('linea_base', self._fijar_base, path)
+    def fijar_base(self, ruta, origen=None):
+        origen = self._origen(origen)
+        path = self._ruta_base(origen, ruta)
+        self.lanzar('linea_base', self._fijar_base, origen, path)
 
-    def _fijar_base(self, path):
-        self._log(f'Leyendo {os.path.basename(path)} como línea base del IND…')
-        n = PC.fijar_base(path, self.base_pkl)
+    def _fijar_base(self, origen, path):
+        self._log(f'Leyendo {os.path.basename(path)} como línea base de {origen}…')
+        n = PC.fijar_base(path, self._base_pkl(origen))
         self._propagacion = None
-        self._log(f'Línea base guardada: {n} celdas')
+        self._log(f'Línea base de {origen} guardada: {n} celdas')
 
     def detectar(self, opciones):
-        if not os.path.exists(self.base_pkl):
-            raise ValueError('Primero fije la línea base del IND.')
-        self.lanzar('propagacion', self._detectar, opciones or {})
+        op = dict(opciones or {})
+        op['origen'] = self._origen(op.get('origen'))
+        if not os.path.exists(self._base_pkl(op['origen'])):
+            raise ValueError(f'Primero fije la línea base de {op["origen"]}.')
+        self.lanzar('propagacion', self._detectar, op)
 
     def _detectar(self, op):
+        origen = op['origen']
         files = self.archivos('originales')
-        base = PC.cargar_base(self.base_pkl)
+        base = PC.cargar_base(self._base_pkl(origen))
         lista = lambda k: {x.strip() for x in (op.get(k) or '').split(',') if x.strip()} or None
-        res = PC.detectar(files, MAESTRO, base, solo=lista('hojas'), excl=lista('excluir_hojas') or set(),
+        res = PC.detectar(files, origen, base, solo=lista('hojas'), excl=lista('excluir_hojas') or set(),
                           destinos=lista('destinos'), log=self._log)
+        res['origen'] = origen
         self._propagacion = res
         por_hoja = collections.Counter(h for h, _ in res['cambios'])
         filas = [[d, h, c, est, _js(a), _js(b), _js(x)] for d, h, c, est, a, b, x in res['filas']]
-        data = {'fecha': now_iso(), 'base': self.base_info(), 'origen': os.path.basename(files[MAESTRO]),
+        data = {'fecha': now_iso(), 'origen': origen, 'base': self.base_info(origen),
+                'archivo_origen': os.path.basename(files[origen]),
                 'opciones': op, 'n_cambios': len(res['cambios']), 'por_hoja': por_hoja.most_common(),
                 'conteo': {d: dict(c) for d, c in res['conteo'].items()},
                 'propagables': {d: sum(len(x) for x in ed.values()) for d, (ed, _c) in res['edits_por'].items()},
                 'filas': filas, 'registrado': None}
         self.guardar('propagacion', data)
-        self._log(f'{len(res["cambios"])} celdas cambiaron en el IND desde la línea base')
+        self._log(f'{len(res["cambios"])} celdas cambiaron en {origen} desde la línea base')
 
-    def registrar_propagacion(self, destinos=None):
-        """Lleva las celdas «se propaga» al registro de cambios de la app (una entrada por destino y hoja)."""
+    def registrar_propagacion(self, destinos=None, forzar=None):
+        """Lleva al registro de cambios las celdas «se propaga» y, si el usuario las marcó, las de
+        «conflicto: valor propio del escenario» (forzar = [[destino, hoja, celda], …]: se sobrescriben con el
+        valor del origen). Una entrada por destino y hoja; todas reversibles."""
         res = self._propagacion
         data = self.cargar('propagacion')
         if res is None or data is None:
@@ -287,13 +312,32 @@ class Libro:
         if data.get('registrado'):
             raise ValueError('Esta propagación ya está en el registro.')
         ws = self.ws
-        entradas, omitidas = [], []
+        origen = res.get('origen', MAESTRO)
+        edits = collections.defaultdict(lambda: collections.defaultdict(dict))   # d -> hoja -> celda -> valor
+        motivo = {}
         for d, (ed, _c) in res['edits_por'].items():
-            if destinos and d not in destinos:
-                continue
-            if d not in ws.codes:
-                continue
             for hoja, celdas in ed.items():
+                for a, v in celdas.items():
+                    edits[d][hoja][a] = v
+                    motivo[(d, hoja, a)] = 'propaga'
+        conflicto = {(f[0], f[1], f[2]): f for f in res['filas'] if f[3] == 'conflicto: valor propio del escenario'}
+        no_forzables = []
+        for d, hoja, a in (forzar or []):
+            f = conflicto.get((d, hoja, a))
+            if f is None:
+                no_forzables.append(f'{d} {hoja}!{a}')
+                continue
+            v = PC.a_destino(f[5], res['vmaps'].get(d, {}))
+            if v is None and f[5] is not None:
+                no_forzables.append(f'{d} {hoja}!{a} (falta vínculo)')
+                continue
+            edits[d][hoja][a] = v
+            motivo[(d, hoja, a)] = 'forzado'
+        entradas, omitidas = [], []
+        for d in CODIGOS:
+            if d not in edits or (destinos and d not in destinos) or d not in ws.codes:
+                continue
+            for hoja, celdas in edits[d].items():
                 cambios = []
                 for a, v in sorted(celdas.items()):
                     if isinstance(ws.original_content(d, hoja, a), dict):   # fórmula matricial: solo en Excel
@@ -302,10 +346,13 @@ class Libro:
                         cambios.append({'code': d, 'addr': a, 'content': v})
                 if not cambios:
                     continue
-                e = ws.edit(hoja, cambios, label=f'Propagación IND → {d} · {hoja} ({len(cambios)} celdas)')
+                nf = sum(1 for c in cambios if motivo[(d, hoja, c['addr'])] == 'forzado')
+                e = ws.edit(hoja, cambios, label=f'Propagación {origen} → {d} · {hoja} ({len(cambios)} celdas'
+                                                 + (f', {nf} forzadas' if nf else '') + ')')
                 if e:
-                    entradas.append({'id': e['id'], 'destino': d, 'hoja': hoja, 'celdas': len(e['cells'])})
-        data['registrado'] = {'fecha': now_iso(), 'entradas': entradas, 'omitidas': omitidas}
+                    entradas.append({'id': e['id'], 'destino': d, 'hoja': hoja, 'celdas': len(e['cells']), 'forzadas': nf})
+        data['registrado'] = {'fecha': now_iso(), 'entradas': entradas, 'omitidas': omitidas,
+                              'no_forzables': no_forzables}
         self.guardar('propagacion', data)
         return data['registrado']
 
@@ -375,33 +422,125 @@ class Libro:
 
     # ================================================================== aviso de sincronía al editar
     def sincronia(self, sheet, entry):
-        """Tras editar el maestro: qué otros MdC tenían esa celda igual (en sincronía) y no se editaron.
-        Devuelve [{addr, contenido, codes}] para ofrecer «propagar también a…»."""
+        """Tras editar una celda en uno o varios MdC: qué otros MdC la tenían igual (en sincronía) y no se
+        editaron. El IND es el maestro, pero el cambio puede empezar en cualquier MdC.
+        Devuelve [{addr, contenido, origen, codes}] para ofrecer «propagar también a…»."""
         ws = self.ws
         if not entry or HOJAS_NO_PROPAGAR.match(sheet) or sheet in HOJAS_TRABAJO:
             return []
-        editados = collections.defaultdict(set)
+        por_celda = collections.defaultdict(list)
         for c in entry['cells']:
-            editados[c['addr']].add(c['code'])
+            por_celda[c['addr']].append(c)
         present = set(ws.meta.get(sheet, {}).get('present', []))
         out = []
-        for c in entry['cells']:
-            if c['code'] != MAESTRO:
-                continue
-            before, after = c['before'], c['after']
+        for addr, cs in por_celda.items():
+            if len({repr(c['after']) for c in cs}) != 1:
+                continue     # se escribieron valores distintos: no hay un «cambio del maestro» claro
+            ref = next((c for c in cs if c['code'] == MAESTRO), cs[0])
+            before, after = ref['before'], ref['after']
             if isinstance(after, str) and re.search(r'\[\d+\]', after):
                 continue    # fórmula con vínculo externo: el índice [n] cambia entre libros
+            editados = {c['code'] for c in cs}
             codes = []
             for d in ws.codes:
-                if d == MAESTRO or d in editados[c['addr']] or d not in present:
+                if d in editados or d not in present:
                     continue
-                cur = ws.overlay.get((d, sheet, c['addr']))
-                actual = cur[0] if cur else ws.original_content(d, sheet, c['addr'])
+                cur = ws.overlay.get((d, sheet, addr))
+                actual = cur[0] if cur else ws.original_content(d, sheet, addr)
                 if canon(actual) == canon(before) and is_formula(actual) == is_formula(before):
                     codes.append(d)
             if codes:
-                out.append({'addr': c['addr'], 'contenido': after, 'codes': codes})
+                out.append({'addr': addr, 'contenido': after, 'origen': sorted(editados), 'codes': codes})
         return out
+
+    # ================================================================== «Actualizar todo»: MdC → Anexo 7
+    def actualizar_todo(self, op):
+        op = dict(op or {})
+        anexo = op.get('anexo') or (self.anexos() or [None])[0]
+        if not anexo or anexo not in self.anexos():
+            raise ValueError('Suba el Anexo 7 base en la vista Archivos.')
+        if self.ws.soffice_path() is None and self._hay_cambios():
+            raise ValueError('Hay cambios en el registro y no hay LibreOffice para recalcular. Guarde la versión, '
+                             'ábrala en Excel y súbala en Archivos.')
+        self.lanzar('flujo', self._actualizar_todo, op, os.path.join(self.ws.orig_dir, anexo))
+
+    def _version_vigente(self):
+        """Última versión si tiene exactamente el registro actual, está recalculada (6 MdC) y es posterior a los originales."""
+        ws = self.ws
+        if not ws.versions:
+            return None
+        v = ws.versions[-1]
+        if set(e['id'] for e in ws.journal) != set(v.get('entries') or []):   # ni cambios nuevos ni deshechos
+            return None
+        if any(c not in (v.get('recalc') or {}) for c in CODIGOS):
+            return None
+        ts = datetime.datetime.fromisoformat(v['ts']).timestamp()
+        if any(os.path.getmtime(m['path']) > ts for m in ws.mdcs):
+            return None
+        return v
+
+    def _hay_cambios(self):
+        return any(p['celdas'] for p in self.ws.pending_by_code().values())
+
+    def _actualizar_todo(self, op, anexo):
+        ws = self.ws
+        pasos = []
+        pend = {c: p['celdas'] for c, p in ws.pending_by_code().items() if p['celdas']}
+        previa = self._version_vigente() if pend else None
+        if previa:
+            self._log(f'1/4 El registro ya está en la versión {previa["id"]}, recalculada y posterior a los archivos: se reutiliza.')
+            pasos.append({'paso': 'Guardar versión', 'detalle': f'se reutiliza {previa["id"]} (sin cambios nuevos)'})
+            pasos.append({'paso': 'Recalcular', 'detalle': 'ya recalculada'})
+            fuente = previa['id']
+        elif pend:
+            self._log('1/4 Guardando versión con el registro de cambios ('
+                      + ', '.join(f'{c}: {n}' for c, n in pend.items()) + ' celdas)…')
+            v = ws.save_version(op.get('nota') or 'Actualizar todo')
+            pasos.append({'paso': 'Guardar versión', 'detalle': f'{v["id"]} · ' + ', '.join(f'{c} {n}' for c, n in pend.items())})
+            self._log(f'2/4 Recalculando los 6 MdC con LibreOffice (3 en paralelo, ≈ 4-5 min)…')
+            ws._recalc(v)          # síncrono dentro de esta tarea; usa el indicador de recálculo de la app
+            if ws.recalc_job.error:
+                raise RuntimeError('Recálculo con errores: ' + ws.recalc_job.error)
+            pasos.append({'paso': 'Recalcular', 'detalle': f'{len(v.get("recalc") or {})} MdC recalculados'})
+            fuente = v['id']
+        else:
+            self._log('1/4 Sin cambios en el registro: se usan los originales (valores guardados por Excel).')
+            pasos.append({'paso': 'Guardar versión', 'detalle': 'sin cambios en el registro: fuente = originales'})
+            pasos.append({'paso': 'Recalcular', 'detalle': 'no hace falta'})
+            fuente = 'originales'
+        self._log('3/4 Generando el Anexo 7 (cada bloque desde su MdC; 04_Combinaciones desde B12, B13 y B23)…')
+        self._generar_anexo({'fuente': fuente, 'deflactor': op.get('deflactor') or 'informar',
+                             'verificar': bool(ws.soffice_path())}, anexo)
+        ax = self.cargar('anexo')
+        pasos.append({'paso': 'Generar Anexo 7', 'detalle': f'{len(ax["cambios"])} celdas actualizadas'})
+        self._log('4/4 Resumen por bloque…')
+        v = ax.get('verificacion') or {}
+        if v.get('disponible'):
+            pasos.append({'paso': 'Verificar', 'detalle': f'{len(v["errores"])} errores · '
+                          f'{len(v["estados"]) - len(v["pendientes"])}/{len(v["estados"])} alcances «Completo»'})
+        data = {'fecha': now_iso(), 'fuente': fuente, 'pasos': pasos, 'bloques': resumen_bloques(ax),
+                'anexo_salida': ax.get('salida'), 'registro': ax.get('registro')}
+        self.guardar('flujo', data)
+        self._log('Listo: MdC y Anexo 7 actualizados')
+
+
+def resumen_bloques(ax):
+    """Fee A1 (H) antes → después por bloque del Anexo, a partir del registro de cambios del Anexo."""
+    bloques = collections.OrderedDict()
+    for cod, (_p, hoja, r0, r1) in GA.MDC.items():
+        bloques[cod] = {'mdc': cod, 'hoja': hoja, 'filas': f'{r0}-{r1}', 'celdas': 0, 'lineas': []}
+    for hoja, cod, celda, rid, antes, despues, motivo in ax['cambios']:
+        if cod not in bloques or motivo == 'restaurar fórmula G':
+            continue
+        b = bloques[cod]
+        b['celdas'] += 1
+        if celda[0] == 'H' and isinstance(antes, (int, float)) and isinstance(despues, (int, float)):
+            b['lineas'].append({'id': rid, 'fila': int(celda[1:]), 'antes': antes, 'despues': despues,
+                                'var': (despues / antes - 1) if antes else None})
+    for b in bloques.values():
+        vs = [x['var'] for x in b['lineas'] if x['var'] is not None]
+        b['var_min'], b['var_max'] = (min(vs), max(vs)) if vs else (None, None)
+    return list(bloques.values())
 
 
 def _rango(celdas):

@@ -28,7 +28,9 @@ Notas:
     vínculo, la celda queda como conflicto.
   - Hojas del Anexo dentro del MdC (01_..08_) y hojas de trabajo (Hoja1..3) no se propagan.
   - Integración: las filas de Dimensionamiento con corrimiento conocido no se propagan nunca
-    (fuera de alcance por decisión del equipo); se listan para revisión manual.
+    (fuera de alcance por decisión del equipo) en las columnas M en adelante, que son las corridas; se listan
+    para revisión manual. Las columnas hasta L (perfil, FTE, sueldos) están alineadas y se propagan en
+    ambos sentidos (hacia y desde T123).
 """
 import argparse
 import collections
@@ -138,15 +140,27 @@ def cambios_origen(base, nuevo, solo=None, excl=(), log=print):
     return cambios
 
 
-def clasificar_destino(d, cambios, dn, dv):
-    """Para un destino ya leído (dn normalizado, dv vínculos): filas del reporte, ediciones y conteo."""
+def corrida_t123(h, cel):
+    """Celda de Dimensionamiento de T123 afectada por el corrimiento de 4 columnas (filas conocidas, columnas M+).
+    Las columnas hasta L (perfil, FTE, sueldos) están alineadas con los otros MdC."""
+    if h != 'Dimensionamiento':
+        return False
+    fila = int(re.sub(r'\D', '', cel))
+    col = re.sub(r'\d', '', cel)
+    return fila in T123_CORRIDAS and (len(col), col) >= (1, 'M')
+
+
+def clasificar_destino(d, cambios, dn, dv, origen=None):
+    """Para un destino ya leído (dn normalizado, dv vínculos): filas del reporte, ediciones y conteo.
+    Si el origen es T123, sus celdas corridas de Dimensionamiento no se propagan (fuera de alcance)."""
     ed = collections.defaultdict(dict)
     cnt = collections.Counter()
     filas = []
     for (h, cel), (antes, ahora) in sorted(cambios.items()):
         actual = dn.get(h, {}).get(cel)
-        fila = int(re.sub(r'\D', '', cel))
-        if d == 'T123' and h == 'Dimensionamiento' and fila in T123_CORRIDAS:
+        if origen == 'T123' and corrida_t123(h, cel):
+            estado = 'fila corrida T123 (manual)'
+        elif d == 'T123' and corrida_t123(h, cel):
             estado = 'fila corrida T123 (manual)'
         elif igual(actual, ahora):
             estado = 'ya estaba igual'
@@ -166,20 +180,22 @@ def clasificar_destino(d, cambios, dn, dv):
 
 def detectar(files, origen, base, solo=None, excl=(), destinos=None, log=print):
     """Compara el origen con su línea base y clasifica cada cambio en cada destino.
-    Devuelve {'cambios', 'filas', 'edits_por': {d: (ediciones, fórmulas crudas)}, 'conteo': {d: Counter}}."""
+    Devuelve {'cambios', 'filas', 'edits_por': {d: (ediciones, fórmulas crudas)}, 'conteo': {d: Counter},
+    'vmaps': {d: vínculos del destino}}."""
     log(f'Leyendo origen actual {os.path.basename(files[origen])} …')
     nuevo, _c, _v = leer(files[origen])
     cambios = cambios_origen(base, nuevo, solo, excl, log)
-    out = {'cambios': cambios, 'filas': [], 'edits_por': {}, 'conteo': {}}
+    out = {'cambios': cambios, 'filas': [], 'edits_por': {}, 'conteo': {}, 'vmaps': {}}
     if not cambios:
         return out
     for d in [d for d in MDC if d != origen and (not destinos or d in destinos)]:
         log(f'Leyendo {d} …')
         dn, dc, dv = leer(files[d])
-        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv)
+        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, origen)
         out['filas'] += filas
         out['edits_por'][d] = (ed, dc)
         out['conteo'][d] = cnt
+        out['vmaps'][d] = dv
     return out
 
 
@@ -243,7 +259,7 @@ def main():
     for d in destinos:
         print(f'Leyendo {d} …', flush=True)
         dn, dc, dv = leer(files[d])
-        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv)
+        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, a.origen)
         filas_rep += filas
         edits_por[d] = (ed, dc)
         print(f'   {d}: ' + ', '.join(f'{k} {v}' for k, v in cnt.most_common()))

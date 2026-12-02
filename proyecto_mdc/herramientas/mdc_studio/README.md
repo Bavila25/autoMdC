@@ -119,21 +119,34 @@ Las vistas **Libro**, **Anexo 7** y **Trazabilidad** corren las herramientas de 
 en segundo plano. Cada una elige su **fuente**: los *Originales* (lo que subió) o una *versión guardada y recalculada*.
 Los reportes xlsx quedan en `workspace/salida/<tarea>_<fecha>/` y se descargan desde la vista.
 
+**Actualizar todo** (arriba en la vista Libro): un botón para el ciclo completo. Guarda el registro como versión,
+recalcula los 6 MdC con LibreOffice (cada uno rehace su PRICING y su hoja de servicio) y arma el Anexo 7: 02 ← IND,
+03 ← BLQ, 04 ← B12 + B13 + B23, 05 ← T123. Verifica y muestra, por bloque, cuántas líneas cambiaron y la variación del
+Fee A1 respecto del Anexo base. Si el registro ya está en la última versión recalculada (y no se subieron archivos
+después), la reutiliza. Sin cambios en el registro usa los archivos subidos tal cual (≈ 30 s).
+
 **Libro** (paso 1 del flujo: editar el IND y replicar MdC por MdC)
 1. *¿Está consistente el libro?*: parámetros comunes (margen, horas, IPC, IA), filas donde 1 MdC se aparta de los otros 5,
    atípicos del motor y vínculos rotos o a otra versión. Cada celda tiene enlace a la grilla con ese MdC activo.
 2. *¿Qué se mueve si edito el IND?*: vínculos externos resueltos por nombre de archivo, con su efecto en precios
    (sí / no / revisar). Dice qué MdC siguen al IND por vínculo y cuáles hay que propagar.
-3. *Propagar cambios del IND*:
-   - **a. Línea base**: cómo estaba el IND antes de editarlo. Al subir un IND nuevo en *Archivos*, el anterior queda en
+3. *Propagar cambios de un MdC a los otros 5*: el **origen** es el IND (maestro) por defecto, pero se puede elegir
+   otro, para cuando el cambio se hizo primero en otro MdC (p. ej. sueldos en T123). Cada origen tiene su línea base.
+   - **a. Línea base**: cómo estaba el origen antes de editarlo. Al subir uno nuevo en *Archivos*, el anterior queda en
      *retirados* y se puede elegir como base.
    - **b. Revisar**: cada celda que cambió en el IND se clasifica por destino: *se propaga* (el destino estaba igual al IND),
      *conflicto* (valor propio del escenario), *ya estaba igual* o *fila corrida T123* (fuera de alcance).
    - **c. Registrar**: las celdas *se propaga* pasan al **Registro** (una entrada por MdC y hoja, reversibles).
-     Luego *Guardar versión* → *Recalcular* y usar esa versión como fuente del Anexo.
+     Los conflictos (valor propio del escenario) no se tocan, salvo los que marque: esos toman el valor del origen.
+     Luego **Actualizar todo**.
+   - T123: el corrimiento de Dimensionamiento afecta solo las columnas M en adelante de las filas conocidas; perfil,
+     FTE y sueldos (hasta L) se propagan hacia y desde T123.
 
-**Aviso de sincronía**: si edita en la grilla una celda del IND que estaba igual en otros MdC (y no los incluyó en
-«Editar en»), la app ofrece «Propagar a …». No se ofrece en hojas del Anexo, Hoja1..3 ni fórmulas con vínculo externo.
+**Sueldos y precio**: la hoja LS traduce el sueldo de Dimensionamiento (columna I) a una banda de tarifa
+(`LSn!F`, p. ej. «R3-Analista I · 82,58»). Un cambio de sueldo mueve el precio solo si cruza de banda.
+
+**Aviso de sincronía**: si edita en la grilla una celda (en el IND o en cualquier MdC) que estaba igual en otros MdC
+y no los incluyó en «Editar en», la app ofrece «Propagar a …», incluido el IND si el cambio empezó en otro MdC. No se ofrece en hojas del Anexo, Hoja1..3 ni fórmulas con vínculo externo.
 
 **Anexo 7** (paso 2): elige el Anexo base (subido en *Archivos*), la fuente y qué hacer con los deflactores negativos
 (*informar* o *llevar a 0%* con la cadena J/L/N/P rehecha: decisión comercial). *Revisar* no escribe; *Generar* escribe una

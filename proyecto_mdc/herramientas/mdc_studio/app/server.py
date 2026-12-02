@@ -241,13 +241,18 @@ async def _body(req):
 @app.get('/api/libro/estado')
 def libro_estado():
     L = lib()
-    return {'tarea': L.estado(), 'fuentes': L.fuentes(), 'base': L.base_info(),
-            'candidatos_base': L.candidatos_base(), 'anexos': L.anexos(), 'maestro': 'IND'}
+    w = ws()
+    pend = w.pending_by_code() if w.ready else {}
+    return {'tarea': L.estado(), 'fuentes': L.fuentes(), 'bases': L.bases(),
+            'candidatos_base': L.todos_candidatos(), 'anexos': L.anexos(), 'maestro': 'IND',
+            'codigos': ['IND', 'BLQ', 'B12', 'B13', 'B23', 'T123'],
+            'pendientes': {c: p['celdas'] for c, p in pend.items() if p['celdas']},
+            'libreoffice': bool(w.soffice_path())}
 
 
 @app.get('/api/libro/resultado/{nombre}')
 def libro_resultado(nombre: str):
-    if nombre not in ('revision', 'propagacion', 'anexo', 'trazabilidad'):
+    if nombre not in ('revision', 'propagacion', 'anexo', 'trazabilidad', 'flujo'):
         raise HTTPException(404, 'Resultado desconocido')
     return {'resultado': lib().cargar(nombre)}
 
@@ -259,7 +264,8 @@ async def libro_revisar(req: Request):
 
 @app.post('/api/libro/base')
 async def libro_base(req: Request):
-    return _lanzar(lib().fijar_base, (await _body(req)).get('ruta'))
+    b = await _body(req)
+    return _lanzar(lib().fijar_base, b.get('ruta'), b.get('origen'))
 
 
 @app.post('/api/libro/propagar/revisar')
@@ -272,7 +278,7 @@ async def libro_propagar_registrar(req: Request):
     b = await _body(req)
     need_ready()
     try:
-        r = lib().registrar_propagacion(b.get('destinos'))
+        r = lib().registrar_propagacion(b.get('destinos'), b.get('forzar'))
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {'ok': True, **r}
@@ -281,6 +287,12 @@ async def libro_propagar_registrar(req: Request):
 @app.post('/api/libro/anexo')
 async def libro_anexo(req: Request):
     return _lanzar(lib().generar_anexo, await _body(req))
+
+
+@app.post('/api/libro/actualizar-todo')
+async def libro_actualizar_todo(req: Request):
+    need_ready()
+    return _lanzar(lib().actualizar_todo, await _body(req))
 
 
 @app.post('/api/libro/trazabilidad')
