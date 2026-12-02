@@ -4,7 +4,7 @@
    - el Dimensionado / un archivo «para comparar» (solo lectura).
    «Abrir en Excel» abre el archivo en el Excel del equipo donde corre la app. */
 'use strict';
-const P2 = { on: false, libro: null, tipo: null, code: null, sheet: null, hojas: [], info: null, blocks: new Map(),
+const P2 = { fmt: { excel: {}, comentarios: {}, notas: {} }, on: false, libro: null, tipo: null, code: null, sheet: null, hojas: [], info: null, blocks: new Map(),
   colX: [0], colW: [0], maxR: 1, maxC: 1, sel: null, sync: true, formulas: false, libros: [] };
 const P2R = 22, P2BR = 60, P2BC = 26;
 
@@ -104,8 +104,19 @@ async function p2Hoja(sheet) {
   $('#p2spacer').style.height = (P2.maxR + 3) * P2R + 'px';
   const seguir = P2.sync && P2.tipo === 'code' && sheet === S.sheet && !S.diffOnly;
   $('#p2body').scrollTop = seguir ? $('#body').scrollTop : 0; $('#p2body').scrollLeft = seguir ? $('#body').scrollLeft : 0;
-  p2Head(); p2Fx(); p2Render();
+  P2.fmt = { excel: {}, comentarios: {}, notas: {} };
+  p2Head(); p2Fx(); p2Render(); p2Formato();
 }
+async function p2Formato() {
+  const sheet = P2.sheet;
+  try {
+    const url = P2.tipo === 'code' ? `/api/formato?sheet=${encodeURIComponent(sheet)}&code=${encodeURIComponent(P2.code)}`
+      : `/api/visor/formato?id=${encodeURIComponent(P2.libro.slice(4))}&sheet=${encodeURIComponent(sheet)}`;
+    const f = await api(url);
+    if (sheet === P2.sheet) { P2.fmt = f; p2Render(); p2Fx(); }
+  } catch (e) { }
+}
+const p2Clave = () => P2.tipo === 'code' ? P2.code : 'archivo:' + P2.libro.slice(4).split(':').pop().split('/').pop();
 
 function p2Render() {
   if (!P2.on || !P2.sheet) return;
@@ -144,7 +155,17 @@ function p2Render() {
       if (typeof txt === 'number') cls += ' n';
       const addr = colName(c) + r;
       if (addr === P2.sel) cls += ' cur';
-      h += `<div class="${cls}" data-a="${addr}" style="top:${(r - 1) * P2R}px;left:${P2.colX[c - 1]}px;width:${P2.colW[c]}px">${esc(fmt(txt))}</div>`;
+      const ex = P2.fmt.excel[addr], nt = P2.fmt.notas[addr], cm = P2.fmt.comentarios[addr];
+      let sty = '';
+      const bg = (nt && nt.color) || (S.verColores && ex && ex[0] ? '#' + ex[0] : null);
+      if (bg) sty += `background:${bg};`;
+      if (S.verColores && ex && ex[1]) sty += `color:#${ex[1]};`;
+      else if (bg) sty += 'color:#111827;';
+      if (S.verColores && ex && ex[2]) sty += 'font-weight:700;';
+      if (cm) cls += ' cm';
+      if (nt && nt.nota) cls += ' nt';
+      const tit = cm || (nt && nt.nota) ? ` title="${esc((cm ? 'Comentario de Excel' + (cm.autor ? ' (' + cm.autor + ')' : '') + ':\n' + cm.texto : '') + (nt && nt.nota ? (cm ? '\n\n' : '') + 'Nota: ' + nt.nota : ''))}"` : '';
+      h += `<div class="${cls}" data-a="${addr}"${tit} style="top:${(r - 1) * P2R}px;left:${P2.colX[c - 1]}px;width:${P2.colW[c]}px;${sty}">${esc(fmt(txt))}</div>`;
     }
   }
   $('#p2layer').innerHTML = h;
@@ -174,13 +195,29 @@ function p2Fx() {
   const lib = p2LibroActual(), x = P2.sel ? p2Celda(P2.sel) : null;
   const content = x ? (P2.tipo === 'code' ? x[3] : x[2]) : '';
   $('#p2addr').textContent = P2.sel || '';
+  const cm = P2.sel && P2.fmt.comentarios[P2.sel], nt = P2.sel && P2.fmt.notas[P2.sel];
+  $('#p2nota').innerHTML = P2.sel ? `${cm ? `<span class="p2cm" title="${esc(cm.texto)}">💬 ${esc(cm.texto.slice(0, 90))}${cm.texto.length > 90 ? '…' : ''}</span>` : ''}
+    ${nt && nt.nota ? `<span class="p2nt" title="${esc(nt.nota)}">✎ ${esc(nt.nota.slice(0, 60))}</span>` : ''}
+    ${PALETA.slice(0, 5).map(c => `<button class="swb" data-p2col="${c}" style="background:${c}" title="Pintar"></button>`).join('')}
+    <button class="mini" data-p2col="" title="Quitar color">✕</button><button class="mini" id="p2comentar" title="Comentario propio">💬 Comentar</button>` : '';
+  $('#p2nota').querySelectorAll('[data-p2col]').forEach(b => b.onclick = () => p2Anotar({ color: b.dataset.p2col }));
+  if ($('#p2comentar')) $('#p2comentar').onclick = () => {
+    const t = prompt(`Comentario para ${P2.sel} (vacío = quitar):`, (nt && nt.nota) || '');
+    if (t !== null) p2Anotar({ nota: t });
+  };
   const fx = $('#p2fx');
   fx.value = content ?? '';
   fx.readOnly = !(lib && lib.editable);
   fx.placeholder = lib && lib.editable ? 'Elija una celda del Anexo y escriba; Enter guarda (fórmulas en inglés: =SUM(A1:A3))' : 'Solo lectura';
 }
 
-document.addEventListener('DOMContentLoaded', () => { });
+async function p2Anotar(cuerpo) {
+  try {
+    await api('/api/notas', { method: 'POST', body: JSON.stringify({ claves: [p2Clave()], sheet: P2.sheet, celdas: [P2.sel], ...cuerpo }) });
+    await p2Formato();
+    if (P2.tipo === 'code' && P2.code === S.active && P2.sheet === S.sheet) loadFmt();
+  } catch (e) { toast(e.message, true); }
+}
 (function p2Wire() {
   const body = $('#p2body');
   body.addEventListener('scroll', () => p2Render());

@@ -94,6 +94,27 @@ class Visor:
                             | (4 if editado and is_formula(content) else 0)])
         return out
 
+    def formato(self, fid, sheet):
+        path = self.ruta(fid)
+        mt = os.path.getmtime(path)
+        key = ('fmt', path, sheet)
+        with self.lock:
+            c = self.cache.get(key)
+            if c and c[0] == mt:
+                return c[1]
+        paths = xlsx_io.sheet_xml_paths(path)
+        if sheet not in paths:
+            raise ValueError('Hoja no encontrada')
+        xk = ('xfs', path)
+        with self.lock:
+            xc = self.cache.get(xk)
+        xfs = xc[1] if xc and xc[0] == mt else xlsx_io.estilos_libro(path)
+        data = {'excel': xlsx_io.estilos_hoja(path, paths[sheet], xfs), 'comentarios': xlsx_io.comentarios_hoja(path, paths[sheet])}
+        with self.lock:
+            self.cache[xk] = (mt, xfs)
+            self.cache[key] = (mt, data)
+        return data
+
     # ------------------------------------------------------------------ edición del Anexo
     def _ediciones(self):
         return self.ws._load_json(EDIT_JSON, {}) or {}

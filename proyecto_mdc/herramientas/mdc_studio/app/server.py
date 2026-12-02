@@ -388,6 +388,56 @@ async def libro_trazabilidad(req: Request):
     return _lanzar(lib().trazar, (await _body(req)).get('fuente'))
 
 
+# ------------------------------------------------------------------ colores y comentarios
+@app.get('/api/formato')
+def formato(sheet: str, code: str):
+    """Colores y comentarios de Excel de la hoja en ese MdC, y las notas de la app."""
+    w = need_ready()
+    try:
+        f = w.formato(code, sheet)
+    except KeyError:
+        raise HTTPException(404, 'MdC no encontrado')
+    return {**f, 'notas': w.notas(code, sheet)}
+
+
+@app.post('/api/notas')
+async def notas_anotar(req: Request):
+    """Body: {claves:[códigos o 'archivo:<nombre>'], sheet, celdas:[...], color?: '#rrggbb'|'' , nota?: texto|''}"""
+    b = await _body(req)
+    claves, celdas = b.get('claves') or [], b.get('celdas') or []
+    if not claves or not celdas or not b.get('sheet'):
+        raise HTTPException(400, 'Faltan MdC, hoja o celdas.')
+    if len(celdas) > 5000:
+        raise HTTPException(400, 'Seleccione menos de 5.000 celdas.')
+    color = b.get('color')
+    if color and not __import__('re').fullmatch(r'#[0-9A-Fa-f]{6}', color):
+        raise HTTPException(400, 'Color no válido')
+    ws().anotar(claves, b['sheet'], celdas, color, b.get('nota'))
+    return {'ok': True}
+
+
+@app.get('/api/notas.csv')
+def notas_csv():
+    import csv as _csv
+    import io as _io
+    buf = _io.StringIO()
+    wr = _csv.writer(buf, delimiter=';')
+    wr.writerow(['MdC / archivo', 'Hoja', 'Celda', 'Color', 'Comentario', 'Fecha'])
+    for clave, hojas in ws().notas().items():
+        for hoja, celdas in hojas.items():
+            for a, e in sorted(celdas.items()):
+                wr.writerow([clave, hoja, a, e.get('color', ''), e.get('nota', ''), e.get('ts', '')])
+    return Response(buf.getvalue().encode('utf-8-sig'), media_type='text/csv',
+                    headers={'Content-Disposition': 'attachment; filename="notas_mdc_studio.csv"'})
+
+
+@app.get('/api/visor/formato')
+def visor_formato(id: str, sheet: str):
+    w = ws()
+    f = _vis(vis().formato, id, sheet)
+    return {**f, 'notas': w.notas('archivo:' + id.split(':', 1)[-1].split('/')[-1], sheet)}
+
+
 # ------------------------------------------------------------------ panel derecho: otro libro al lado
 def vis():
     if VIS is None:

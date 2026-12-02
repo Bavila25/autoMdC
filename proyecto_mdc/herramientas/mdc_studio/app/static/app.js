@@ -14,7 +14,36 @@ const S = {
   rowMap: [], rowIndex: new Map(), colX: [0], colW: [], blocks: new Map(), inflight: new Set(),
   sel: { vr: 0, c: 1 }, anchor: null, diffOnly: false, formulas: false, tabsDiffOnly: false,
   view: 'hoja', estado: null, diffCells: [], diffSet: new Set(), editSet: new Set(), lastDetail: null,
+  fmt: { excel: {}, comentarios: {}, notas: {} }, verColores: (() => { try { return localStorage.getItem('mdc_colores') !== '0'; } catch (e) { return true; } })(),
 };
+/* Colores y comentarios de Excel + notas de la app (color y comentario por celda) */
+async function loadFmt() {
+  const sheet = S.sheet, code = S.active;
+  if (!sheet || !code) return;
+  try {
+    const f = await api(`/api/formato?sheet=${encodeURIComponent(sheet)}&code=${encodeURIComponent(code)}`);
+    if (sheet === S.sheet && code === S.active) { S.fmt = f; renderGrid(); }
+  } catch (e) { S.fmt = { excel: {}, comentarios: {}, notas: {} }; }
+}
+function estiloCelda(a, sel) {
+  const ex = S.fmt.excel[a], nt = S.fmt.notas[a];
+  let sty = '';
+  if (S.verColores || (nt && nt.color)) {
+    const bg = (nt && nt.color) || (S.verColores && ex && ex[0] ? '#' + ex[0] : null);
+    if (bg && !sel) sty += `background:${bg};`;
+    if (S.verColores && ex && ex[1]) sty += `color:#${ex[1]};`;
+    else if (bg && !sel) sty += 'color:#111827;';        // sobre un relleno, letra negra legible
+    if (S.verColores && ex && ex[2]) sty += 'font-weight:700;';
+  }
+  return sty;
+}
+function tituloCelda(a) {
+  const cm = S.fmt.comentarios[a], nt = S.fmt.notas[a];
+  const t = [];
+  if (cm) t.push(`Comentario de Excel${cm.autor ? ' (' + cm.autor + ')' : ''}:\n${cm.texto}`);
+  if (nt && nt.nota) t.push(`Nota: ${nt.nota}`);
+  return t.join('\n\n');
+}
 
 /* ---------------------------------------------------------------- utilidades */
 async function api(path, opts = {}) {
@@ -143,7 +172,7 @@ function renderChips() {
   $('#scopeHint').innerHTML = n === S.codes.length ? 'Aplica a <b>todos</b>' : n === 0 ? '<b style="color:#b91c1c">Sin MdC para editar</b>' : `Aplica a <b>${ALS(S.scope)}</b>`;
 }
 function setActive(code) {
-  S.active = code; renderChips();
+  S.active = code; renderChips(); loadFmt();
   S.blocks.clear();
   if (S.view === 'sim') paintSim(); else if (S.view !== 'hoja') renderView(S.view); else { renderGrid(); selectCell(S.sel.vr, S.sel.c, false); }
 }
@@ -170,6 +199,8 @@ function renderTabs() {
   }
 }
 $('#tabFilter').oninput = renderTabs;
+$('#optColores').checked = S.verColores;
+$('#optColores').onchange = e => { S.verColores = e.target.checked; try { localStorage.setItem('mdc_colores', S.verColores ? '1' : '0'); } catch (err) { } renderGrid(); if (typeof p2Render === 'function') p2Render(); };
 $('#optTabsDiff').onchange = e => { S.tabsDiffOnly = e.target.checked; renderTabs(); };
 
 /* ---------------------------------------------------------------- hoja / grilla */
@@ -193,8 +224,10 @@ async function openSheet(name, keepPos = false) {
   renderTabs();
   const body = $('#body');
   if (same) { body.scrollTop = prev.st; body.scrollLeft = prev.sl; } else { body.scrollTop = 0; body.scrollLeft = 0; }
+  S.fmt = { excel: {}, comentarios: {}, notas: {} };
   renderGrid();
   selectCell(Math.min(S.sel.vr, S.rowMap.length - 1), S.sel.c, false);
+  loadFmt();
 }
 function buildRowMap() {
   const info = S.info;
@@ -283,9 +316,14 @@ function renderGrid() {
         if (d.flags & 16) cls += ' ro';
         if (typeof val === 'string' && val.startsWith('#')) cls += ' err';
       } else if (d === undefined) cls += ' dim';
-      if (v >= ra && v <= rb && c >= ca && c <= cb) cls += ' insel';
+      const insel = v >= ra && v <= rb && c >= ca && c <= cb;
+      if (insel) cls += ' insel';
       if (v === S.sel.vr && c === S.sel.c) cls += ' cur';
-      h += `<div class="${cls}" data-r="${v}" data-c="${c}" style="left:${S.colX[c - 1]}px;top:${v * ROWH}px;width:${w}px">${esc(txt)}</div>`;
+      const a = colName(c) + r, sty = estiloCelda(a, insel && !(v === S.sel.vr && c === S.sel.c && ra === rb && ca === cb));
+      if (S.fmt.comentarios[a]) cls += ' cm';
+      if (S.fmt.notas[a] && S.fmt.notas[a].nota) cls += ' nt';
+      const tit = (S.fmt.comentarios[a] || (S.fmt.notas[a] && S.fmt.notas[a].nota)) ? ` title="${esc(tituloCelda(a))}"` : '';
+      h += `<div class="${cls}" data-r="${v}" data-c="${c}"${tit} style="left:${S.colX[c - 1]}px;top:${v * ROWH}px;width:${w}px;${sty}">${esc(txt)}</div>`;
     }
   }
   $('#layer').innerHTML = h;
@@ -341,6 +379,7 @@ function loadInspector() {
     if (seq !== inspSeq) return;
     S.lastDetail = d;
     renderInspector(d);
+    pintarNotaInsp(addr);
     const me = d.per.find(p => p.code === S.active);
     if (document.activeElement !== $('#fx')) $('#fx').value = me && me.content != null ? String(me.content) : '';
     $('#ctx').textContent = [d.row_label, d.col_label].filter(Boolean).join('  ▸  ');
@@ -696,3 +735,35 @@ async function openAt(sheet, addr, code) {
 
 /* ---------------------------------------------------------------- inicio */
 boot().catch(e => { $('#loadMsg').textContent = 'Error: ' + e.message; });
+
+/* ---------------------------------------------------------------- color y comentario de la celda (inspector) */
+const PALETA = ['#fff2cc', '#fce4d6', '#e2efda', '#ddebf7', '#ede7f6', '#f8cbad', '#ffc7ce', '#c6efce'];
+function pintarNotaInsp(addr) {
+  const box = $('#insp'); if (!box || !S.sheet) return;
+  const cm = S.fmt.comentarios[addr], nt = S.fmt.notas[addr] || {}, ex = S.fmt.excel[addr];
+  const [ra, rb, ca, cb] = selRange(), n = (rb - ra + 1) * (cb - ca + 1);
+  const div = el('div', { className: 'notabox' });
+  div.innerHTML = `<h4>Color y comentario <span class="sub">${n > 1 ? n + ' celdas seleccionadas' : addr}</span></h4>
+    ${ex && ex[0] ? `<div class="hint">Color de Excel: <span class="sw2" style="background:#${ex[0]}"></span> #${ex[0]}</div>` : ''}
+    ${cm ? `<div class="cmx"><b>Comentario de Excel${cm.autor ? ' · ' + esc(cm.autor) : ''}</b><div>${esc(cm.texto).replace(/\n/g, '<br>')}</div></div>` : ''}
+    <div class="pal">${PALETA.map(c => `<button class="swb${nt.color === c ? ' on' : ''}" data-col="${c}" style="background:${c}" title="Pintar ${c}"></button>`).join('')}
+      <input type="color" id="colLibre" value="${nt.color || '#ffff00'}" title="Otro color"><button class="mini" data-col="">Quitar color</button></div>
+    <textarea id="notaTxt" rows="3" placeholder="Comentario propio (p. ej. «regla de BBVA: no tocar», «cambiado el 02-12»)">${esc(nt.nota || '')}</textarea>
+    <div class="acc"><button class="mini primary" id="notaGuardar">Guardar comentario</button>
+      <label class="tog"><input type="checkbox" id="notaAmbito"> en todo el ámbito «Editar en»</label>
+      <a class="hint" href="/api/notas.csv">Exportar notas (CSV)</a></div>
+    <p class="hint">Los colores y comentarios propios se guardan en el proyecto (no modifican los xlsx). ${S.verColores ? '' : 'Los colores de Excel están ocultos (casilla abajo).'}</p>`;
+  box.appendChild(div);
+  const celdas = () => { const out = []; for (let v = ra; v <= rb; v++) for (let c = ca; c <= cb; c++) out.push(addrOf(v, c)); return out; };
+  const claves = () => $('#notaAmbito').checked ? [...S.scope] : [S.active];
+  const enviar = async cuerpo => {
+    try {
+      await api('/api/notas', { method: 'POST', body: JSON.stringify({ claves: claves(), sheet: S.sheet, celdas: celdas(), ...cuerpo }) });
+      await loadFmt(); loadInspector();
+    } catch (e) { toast(e.message, true); }
+  };
+  div.querySelectorAll('[data-col]').forEach(b => b.onclick = () => enviar({ color: b.dataset.col }));
+  $('#colLibre').onchange = e => enviar({ color: e.target.value });
+  $('#notaGuardar').onclick = () => enviar({ nota: $('#notaTxt').value });
+  $('#notaTxt').addEventListener('keydown', e => e.stopPropagation());
+}

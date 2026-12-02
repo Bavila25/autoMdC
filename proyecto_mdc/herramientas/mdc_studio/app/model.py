@@ -414,6 +414,71 @@ class Workspace:
         with open(os.path.join(d, 'indice.json'), 'w', encoding='utf-8') as fh:
             json.dump(idx, fh, ensure_ascii=False)
 
+    # ------------------------------------------------------------------ formato y comentarios de Excel
+    def formato(self, code, sheet):
+        """{'excel': {celda: [relleno, letra, negrita]}, 'comentarios': {celda: {autor, texto}}} del archivo del MdC."""
+        m = self.by_code(code)
+        key = ('fmt', code, sheet)
+        if key in self._raw_mem:
+            return self._raw_mem[key]
+        h = m.get('hash')
+        idx = self._book_index(m) if h else {}
+        cp = self._cache_path(h, 'f%03d' % idx[sheet]['n']) if h and sheet in idx else None
+        if cp and os.path.exists(cp):
+            with open(cp, 'rb') as fh:
+                data = pickle.load(fh)
+        else:
+            paths = xlsx_io.sheet_xml_paths(m['path'])
+            if sheet not in paths:
+                return {'excel': {}, 'comentarios': {}}
+            xk = ('xfs', code)
+            if xk not in self._raw_mem:
+                self._raw_mem[xk] = xlsx_io.estilos_libro(m['path'])
+            data = {'excel': xlsx_io.estilos_hoja(m['path'], paths[sheet], self._raw_mem[xk]),
+                    'comentarios': xlsx_io.comentarios_hoja(m['path'], paths[sheet])}
+            if cp:
+                with open(cp, 'wb') as fh:
+                    pickle.dump(data, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        self._raw_mem[key] = data
+        return data
+
+    # notas de la app: color y comentario por celda, guardados en notas.json (no tocan los xlsx)
+    def notas(self, clave=None, sheet=None):
+        n = self._load_json('notas.json', {}) or {}
+        if clave is None:
+            return n
+        return (n.get(clave, {}) or {}).get(sheet, {}) if sheet else n.get(clave, {})
+
+    def anotar(self, claves, sheet, celdas, color=None, nota=None):
+        """Aplica color (hex, '' = quitar) y/o nota (texto, '' = quitar) a las celdas en cada clave (código de MdC
+        o «archivo:<nombre>»). None = no tocar ese campo."""
+        with self.lock:
+            n = self._load_json('notas.json', {}) or {}
+            for k in claves:
+                hoja = n.setdefault(k, {}).setdefault(sheet, {})
+                for a in celdas:
+                    a = a.upper()
+                    e = dict(hoja.get(a, {}))
+                    if color is not None:
+                        if color:
+                            e['color'] = color
+                        else:
+                            e.pop('color', None)
+                    if nota is not None:
+                        if nota.strip():
+                            e['nota'] = nota.strip()
+                        else:
+                            e.pop('nota', None)
+                    if e.get('color') or e.get('nota'):
+                        e['ts'] = now_iso()
+                        hoja[a] = e
+                    else:
+                        hoja.pop(a, None)
+                if not hoja:
+                    n[k].pop(sheet, None)
+            self._save_json('notas.json', n)
+            return n
+
     # ------------------------------------------------------------------ hoja unificada
     def unified(self, sheet):
         """{addr: [[contenido, valor, flags] por MdC]}, diff set. flags: 1 editado, 2 desactualizado."""

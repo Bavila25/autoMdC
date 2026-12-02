@@ -198,7 +198,16 @@ Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studi
 - **Abrir en Excel** abre el archivo en el Excel del equipo donde corre la app. Si edita un MdC en Excel y lo guarda,
   use **⟳ Releer archivos** en *Archivos* para que la app lo vuelva a leer.
 
-## 11. Notas del modelo
+## 11. Colores y comentarios
+
+- La grilla muestra los **colores del Excel** (relleno, color de letra y negrita, incluidos los colores de tema con su
+  tinte) y los **comentarios de Excel** (triángulo rojo; también los encadenados, sin el aviso en inglés). Casilla
+  «Colores de Excel» para ocultarlos.
+- **Colores y comentarios propios**: en el inspector, sección «Color y comentario», para la celda o la selección, en el MdC
+  que se ve o en todo el ámbito «Editar en». Triángulo azul = comentario propio. En el panel derecho también (incluido el Anexo).
+- Se guardan en el proyecto (`notas.json`), no modifican los xlsx, y se exportan con «Exportar notas (CSV)».
+
+## 12. Notas del modelo
 
 - El **margen** que usan los precios es `DASHBOARD!C9:C18` (una celda por LS: LS1 = C9 … LS10 = C18).
   - En los MdC originales, `DASHBOARD!D6` («Insert Margin here») no alimenta los precios.
