@@ -397,6 +397,7 @@ class Libro:
                 'chequeos': res['chequeos'], 'avisos': res['avisos'],
                 'cambios': [[_js(x) for x in r] for r in res['log']],
                 'negativos': [list(x) for x in res['negativos']],
+                'negativos_valores': [{k: _js(v) for k, v in x.items()} for x in res.get('negativos_valores', [])],
                 'salida': res['salida'], 'registro': res['registro'], 'verificacion': None}
         if salida and op.get('verificar'):
             self._log('Verificando con LibreOffice (recalcula el Anexo generado)…')

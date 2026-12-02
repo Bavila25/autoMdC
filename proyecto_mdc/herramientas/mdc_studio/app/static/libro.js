@@ -310,14 +310,22 @@ function anexoResultadoHtml(r) {
   } else h += '<p class="hint">El Anexo base ya coincide con los MdC.</p>';
   // guardia de deflactores
   const bloq = r.negativos.filter(x => x[5]);
-  h += `<h3>Guardia de deflactores <span class="sub">la plantilla exige I, K, M entre 0 y 1; si no, 01_Cobertura queda «Pendiente de tarifas»</span></h3>`;
+  h += `<h3>Guardia de deflactores <span class="sub">esto no es un error de la app: es la decisión pendiente §5.2</span></h3>
+    <p class="hint">Un <b>deflactor</b> es el % en que baja el fee de un año al siguiente: A2 = año 2 vs año 1 (columna <b>I</b> del Anexo), A3 (<b>K</b>), A4 (<b>M</b>), A5 (<b>O</b>).
+    Un deflactor <b>negativo</b> significa que el fee <b>sube</b> ese año. La plantilla exige que A2, A3 y A4 estén entre 0 % y 100 %; si no, la columna R no da «OK» y 01_Cobertura queda «Pendiente de tarifas».
+    A5 no se valida, pero la instrucción del Anexo dice «0 % si no hay reducción».</p>`;
   if (!r.negativos.length) h += '<p class="badge verde">Sin deflactores negativos</p>';
   else {
-    h += `<div class="kpis"><div class="kpi ${bloq.length ? 'bad' : ''}"><b>${bloq.length}</b> filas bloquean «Completo»</div><div class="kpi"><b>${r.negativos.length - bloq.length}</b> filas con A5 negativo (no valida, pero la instrucción dice 0%)</div>
+    h += `<div class="kpis"><div class="kpi ${bloq.length ? 'bad' : ''}"><b>${bloq.length}</b> filas bloquean «Completo» (A2–A4 negativo)</div><div class="kpi"><b>${r.negativos.length - bloq.length}</b> filas con solo A5 negativo</div>
       ${r.deflactor === 'cero' ? '<div class="kpi ok">Aplicado: negativos llevados a 0% con la cadena de fees rehecha</div>' : ''}</div>`;
-    h += '<div class="scroll"><table class="t"><tr><th>Hoja</th><th>MdC</th><th>Fila</th><th>ID</th><th>Columnas negativas</th><th>Efecto</th></tr>';
-    for (const x of r.negativos) h += `<tr class="${x[5] ? 'rowbad' : ''}"><td>${esc(x[0])}</td><td>${esc(AL(x[1]))}</td><td>${x[2]}</td><td>${esc(x[3])}</td><td>${esc(x[4].split('').join(', '))}</td><td>${x[5] ? badge('BLOQUEA «Completo»', 'rojo') : badge('solo A5', 'ambar')}</td></tr>`;
-    h += '</table></div>';
+    const vals = r.negativos_valores || [];
+    const celda = (v, col) => typeof v === 'number' ? `<td class="${v < 0 ? 'neg' : ''}" title="columna ${col}">${PCT.format(v)}</td>` : '<td></td>';
+    h += '<div class="scroll"><table class="t"><tr><th>Hoja</th><th>MdC</th><th>Fila</th><th>ID</th><th style="text-align:left">Perfil</th><th>Fee A1 (H)</th><th>A2 (I)</th><th>A3 (K)</th><th>A4 (M)</th><th>A5 (O)</th><th>Efecto</th></tr>';
+    const filas = vals.length ? vals : r.negativos.map(x => ({ hoja: x[0], mdc: x[1], fila: x[2], id: x[3], bloquea: x[5] }));
+    for (const x of filas) h += `<tr class="${x.bloquea ? 'rowbad' : ''}"><td>${esc(x.hoja)}</td><td>${esc(AL(x.mdc))}</td><td>${x.fila}</td><td>${esc(x.id)}</td><td class="lab" style="text-align:left">${esc(x.perfil ?? '')}</td>
+      <td>${typeof x.H === 'number' ? fmt(x.H) : ''}</td>${celda(x.I, 'I')}${celda(x.K, 'K')}${celda(x.M, 'M')}${celda(x.O, 'O')}
+      <td>${x.bloquea ? badge('el fee sube en A2–A4 · bloquea «Completo»', 'rojo') : badge('el fee sube en A5', 'ambar')}</td></tr>`;
+    h += '</table></div><p class="hint">Opciones (las decide usted): llevarlos a 0% al generar (cambia el precio de los años siguientes), corregirlos en el MdC (curvas de FTE o sueldos que suben) o subir el Fee A1.</p>';
   }
   // verificación
   const v = r.verificacion;

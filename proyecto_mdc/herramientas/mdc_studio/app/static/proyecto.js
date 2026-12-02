@@ -24,6 +24,7 @@ async function abrirLaunch() {
 function cerrarLaunch() {
   $('#launch').hidden = true;
   clearInterval(LN.poll); LN.poll = null;
+  if (!S.mdcs.length && LN.d && LN.d.proyecto.mdc) LN.cambio = true;   // la página arrancó sin MdC y ahora hay
   if (LN.cambio) {                                       // cambiaron los MdC del proyecto: recargar la vista
     try { sessionStorage.setItem('mdc_ln_skip', '1'); } catch (e) { }   // sin volver a mostrar esta pantalla al recargar
     location.reload(); return;
@@ -269,11 +270,12 @@ function lnCrear(baseSel) {
         <div><b>Copia exacta</b><div class="hint">El mismo archivo con otro nombre: para probar cambios sin tocar el original.</div></div></label>
     </div>
     <div class="savetop">
-      <label>Rol en el Anexo 7 <select id="crRol"><option value="">Ninguno: escenario nuevo (no cotiza una hoja del Anexo)</option>
-        ${d.roles.map(r => `<option value="${esc(r.code)}" ${r.libre ? '' : 'disabled'}>${esc(r.label)} · ${esc(r.hoja)}${r.libre ? '' : ' (ocupado)'}</option>`).join('')}</select></label>
+      <label title="Cada bloque del Anexo 7 sale de un solo MdC. Si el nuevo MdC va a reemplazar a uno en el Anexo, elija su bloque (debe estar libre).">¿Entra al Anexo 7? <select id="crRol"><option value="">No: es un escenario de prueba (no reemplaza a ningún MdC en el Anexo)</option>
+        ${d.roles.map(r => `<option value="${esc(r.code)}" ${r.libre ? '' : 'disabled'}>Sí, en lugar de ${esc(r.label)} · ${esc(r.hoja)}${r.libre ? '' : ' (hoy lo cotiza otro MdC)'}</option>`).join('')}</select></label>
       <label>Nota <input id="crNota" type="text" placeholder="opcional: para qué es este MdC" maxlength="200"></label>
     </div>
-    ${d.roles.every(r => !r.libre) ? '<p class="hint">Los 6 roles del Anexo están ocupados. Para que un MdC nuevo cotice una hoja, retire primero el que la tiene (vista Archivos → Retirar).</p>' : ''}
+    <p class="hint">Cada bloque del Anexo 7 (02 Servicios, 03 Bloques, 04 Combinaciones, 05 Integral) se llena desde un solo MdC. Hoy los 6 bloques tienen su MdC,
+      por eso aparecen ocupados: lo normal es crear el MdC nuevo <b>como escenario de prueba</b>. Si después debe cotizar en el Anexo, retire el MdC que tiene ese bloque (Archivos → Retirar) y súbalo en su lugar.</p>
     <p class="hint">El archivo se guarda en <code>originales/</code> como <code>MdC_&lt;nombre&gt;.xlsx</code>. Los originales del base no se modifican.</p>
     <div class="mfoot"><span id="crErr" class="err"></span><button id="crCancel">Cancelar</button><button id="crGo" class="primary">Crear</button></div>`;
   $('#crearModal').hidden = false;

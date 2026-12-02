@@ -10,6 +10,7 @@ from . import archivos
 from .libro import Libro
 from .proyecto import Proyecto
 from . import comparar as CMP
+from .visor import Visor, abrir_en_excel
 from .catalogo_proyectos import CatalogoProyectos
 from .model import Workspace, parse_input
 from .sim import Simulador
@@ -19,6 +20,7 @@ app = FastAPI(title='MdC Studio')
 WS: Workspace = None
 SIM: Simulador = None
 LIB: Libro = None
+VIS: Visor = None
 CATALOGO: CatalogoProyectos = None
 _proyecto_lock = threading.RLock()
 
@@ -26,13 +28,13 @@ _proyecto_lock = threading.RLock()
 def abrir_workspace(pid):
     """Abre el proyecto pid: crea su Workspace, Simulador y Libro y los deja como globales.
     No cambia si el proyecto actual está leyendo, recalculando o corriendo una tarea del libro."""
-    global WS, SIM, LIB
+    global WS, SIM, LIB, VIS
     with _proyecto_lock:
         carpeta = CATALOGO.carpeta(pid)
         if WS is not None and (WS.index_job.running or WS.recalc_job.running or (LIB is not None and LIB.job['running'])):
             raise ValueError('El proyecto actual está leyendo, recalculando o corriendo una tarea: espere a que termine.')
         w = Workspace(str(carpeta))
-        WS, SIM, LIB = w, Simulador(w), Libro(w)
+        WS, SIM, LIB, VIS = w, Simulador(w), Libro(w), Visor(w)
         CATALOGO.seleccionar(pid)
         w.start_index()
         return w
@@ -384,6 +386,72 @@ async def libro_actualizar_todo(req: Request):
 @app.post('/api/libro/trazabilidad')
 async def libro_trazabilidad(req: Request):
     return _lanzar(lib().trazar, (await _body(req)).get('fuente'))
+
+
+# ------------------------------------------------------------------ panel derecho: otro libro al lado
+def vis():
+    if VIS is None:
+        raise HTTPException(503, 'Espacio de trabajo no inicializado')
+    return VIS
+
+
+def _vis(fn, *a):
+    try:
+        return fn(*a)
+    except (ValueError, KeyError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get('/api/visor/libros')
+def visor_libros():
+    return {'libros': vis().libros()}
+
+
+@app.get('/api/visor/hojas')
+def visor_hojas(id: str):
+    return {'hojas': _vis(vis().hojas, id)}
+
+
+@app.get('/api/visor/bloque')
+def visor_bloque(id: str, sheet: str, r0: int, r1: int, c0: int, c1: int):
+    return JSONResponse({'cells': _vis(vis().bloque, id, sheet, r0, r1, c0, c1)})
+
+
+@app.post('/api/visor/editar')
+async def visor_editar(req: Request):
+    b = await _body(req)
+    return _vis(vis().editar, b.get('id'), b.get('sheet'), b.get('addr', ''), b.get('texto'))
+
+
+@app.post('/api/visor/descartar')
+async def visor_descartar(req: Request):
+    return _vis(vis().descartar, (await _body(req)).get('id'))
+
+
+@app.post('/api/visor/guardar')
+async def visor_guardar(req: Request):
+    b = await _body(req)
+    _sin_trabajos(ws())
+    return _vis(vis().guardar, b.get('id'), bool(b.get('reemplazar')))
+
+
+@app.post('/api/abrir-excel')
+async def abrir_excel(req: Request):
+    """Abre un archivo del proyecto en el Excel del equipo donde corre la app."""
+    b = await _body(req)
+    try:
+        return {'ok': True, 'mensaje': abrir_en_excel(CMP.ruta(ws(), b.get('id')))}
+    except (ValueError, RuntimeError, OSError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post('/api/archivos/releer')
+def archivos_releer():
+    """Vuelve a leer los MdC (p. ej. después de editarlos y guardarlos en Excel)."""
+    w = ws()
+    _sin_trabajos(w)
+    w.reload()
+    return {'ok': True}
 
 
 # ------------------------------------------------------------------ comparar

@@ -186,7 +186,19 @@ El Anexo 7 se reconoce como Anexo y el Dimensionado de Mesa (.xlsm) como Dimensi
 
 Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studio/`).
 
-## 10. Notas del modelo
+## 10. Vista MdC con un segundo libro al lado
+
+- La vista **MdC** (antes «Hojas») muestra un MdC a la izquierda (el elegido en «Ver», editable).
+- **◫ Ver otro al lado** abre un panel a la derecha con:
+  - otro MdC del proyecto, en solo lectura. Con «Seguir a la izquierda» abre la misma hoja y se desplaza junto;
+  - el **Anexo 7**, que se trabaja ahí mismo: elija la celda, escriba y presione Enter. Las celdas editadas quedan en verde
+    y en `anexo_ediciones.json`. **Guardar copia** escribe `salida/anexo_editado_<fecha>/`; **Guardar como Anexo base** reemplaza el Anexo del
+    proyecto (el anterior va a `_retirados/`). Las fórmulas del Anexo se recalculan al abrirlo en Excel;
+  - el Dimensionado o un archivo «para comparar», en solo lectura.
+- **Abrir en Excel** abre el archivo en el Excel del equipo donde corre la app. Si edita un MdC en Excel y lo guarda,
+  use **⟳ Releer archivos** en *Archivos* para que la app lo vuelva a leer.
+
+## 11. Notas del modelo
 
 - El **margen** que usan los precios es `DASHBOARD!C9:C18` (una celda por LS: LS1 = C9 … LS10 = C18).
   - En los MdC originales, `DASHBOARD!D6` («Insert Margin here») no alimenta los precios.

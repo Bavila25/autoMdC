@@ -35,7 +35,8 @@ async function renderArchivos() {
     <div class="f">${d.anexos.length ? d.anexos.map(esc).join('<br>') : 'Falta subir el Anexo'}</div></div>`;
   h += '</div></div>';
 
-  h += `<div class="card span12"><h2>En el espacio de trabajo <span class="sub">${d.archivos.length} archivo(s)</span></h2>`;
+  h += `<div class="card span12"><h2>En el espacio de trabajo <span class="sub">${d.archivos.length} archivo(s)</span>
+    <button class="mini" id="releer" title="Vuelve a leer los MdC, p. ej. después de editarlos y guardarlos en Excel">⟳ Releer archivos</button></h2>`;
   if (!d.archivos.length) h += '<div class="empty">Aún no hay archivos. Súbalos arriba.</div>';
   else {
     h += '<div class="scroll"><table class="t"><tr><th style="text-align:left">Archivo</th><th>Tipo</th><th>Escenario</th><th>Tamaño</th><th>Modificado</th><th>Registro</th><th></th></tr>';
@@ -74,6 +75,9 @@ async function renderArchivos() {
   drop.ondragleave = () => drop.classList.remove('on');
   drop.ondrop = ev => { ev.preventDefault(); drop.classList.remove('on'); subirArchivos([...ev.dataTransfer.files], d); };
   box.querySelectorAll('[data-ret]').forEach(b => b.onclick = () => retirarArchivo(b.dataset.ret, +b.dataset.reg));
+  if ($('#releer')) $('#releer').onclick = async () => {
+    try { await api('/api/archivos/releer', { method: 'POST' }); toast('Releyendo los MdC…'); location.reload(); } catch (e) { toast(e.message, true); }
+  };
   box.querySelectorAll('[data-retc]').forEach(b => b.onclick = async () => {
     if (!confirm(`Retirar «${b.dataset.retc}» de los archivos para comparar? Se mueve a _retirados; no se borra.`)) return;
     try { await api('/api/archivos/retirar', { method: 'POST', body: JSON.stringify({ file: b.dataset.retc, comparar: true }) }); renderArchivos(); }

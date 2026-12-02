@@ -10,7 +10,7 @@
 <header id="top">
   <div class="brand"><span class="logo">▦</span> MdC Studio <small>BBVA Perú 2027-2031</small></div>
   <div class="views">
-    <button data-view="hoja" class="view on">Hojas</button>
+    <button data-view="hoja" class="view on" title="Los MdC hoja por hoja; a la derecha puede abrir otro MdC, el Anexo o el Dimensionado">MdC</button>
     <button data-view="panel" class="view">Panel</button>
     <button data-view="sim" class="view">Simulador</button>
     <button data-view="libro" class="view" title="Revisión del libro, vínculos entre MdC y propagación desde el Independiente">Libro</button>
@@ -40,6 +40,7 @@
     <span class="fx">ƒx</span>
     <input id="fx" spellcheck="false" autocomplete="off" placeholder="Valor o fórmula (sintaxis Excel en inglés: =SUM(A1:A3)) · Enter aplica al ámbito «Editar en»">
     <div id="scopeHint" class="scopehint"></div>
+    <button id="btnPane2" class="mini" title="Abrir otro MdC, el Anexo 7 o el Dimensionado en un panel a la derecha">◫ Ver otro al lado</button>
     <div class="nav">
       <button id="prevDiff" class="mini" title="Diferencia anterior (Shift+F8)">◀</button>
       <span id="diffPos" class="diffpos"></span>
@@ -54,6 +55,16 @@
       <div id="body"><div id="spacer"></div><div id="layer"></div></div>
       <div id="tip" class="tip"></div>
     </div>
+    <section id="pane2" hidden>
+      <div id="p2head" class="p2head"></div>
+      <div class="p2fbar"><div id="p2addr" class="addr"></div><span class="fx">ƒx</span><input id="p2fx" spellcheck="false" autocomplete="off"></div>
+      <div id="p2grid">
+        <div id="p2corner"></div>
+        <div id="p2colhdr"></div>
+        <div id="p2rowhdr"></div>
+        <div id="p2body"><div id="p2spacer"></div><div id="p2layer"></div></div>
+      </div>
+    </section>
     <aside id="insp">
       <div class="insp-empty">Seleccione una celda para ver sus valores en cada MdC.</div>
     </aside>
@@ -107,6 +118,7 @@
 <script src="/static/archivos.js"></script>
 <script src="/static/libro.js"></script>
 <script src="/static/comparar.js"></script>
+<script src="/static/visor.js"></script>
 <script src="/static/proyecto.js"></script>
 </body>
 </html>

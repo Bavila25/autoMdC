@@ -375,3 +375,24 @@ button.big{font-size:14px;padding:7px 18px}
 .dmrow em{font-style:normal;font-weight:700;font-variant-numeric:tabular-nums}
 .badge.dimensionado{background:#fef3c7;color:#92400e}
 @media (max-width:1100px){.cp2{grid-template-columns:1fr}.dmbars{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* panel derecho de la vista MdC: otro libro al lado */
+#pane2{flex:1;min-width:0;display:flex;flex-direction:column;border-left:3px solid var(--acc);background:#fff}
+#pane2[hidden]{display:none}
+#insp[hidden]{display:none}
+.p2head{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:5px 8px;background:var(--panel);border-bottom:1px solid var(--line)}
+.p2head .sel{max-width:300px}
+.p2fbar{display:flex;align-items:center;gap:8px;padding:4px 8px;border-bottom:1px solid var(--line)}
+#p2fx{flex:1;border:1px solid var(--line2);border-radius:5px;padding:4px 8px;font-family:Consolas,"Cascadia Mono",monospace;font-size:12.5px}
+#p2fx[readonly]{background:#f9fafb;color:var(--mut)}
+#p2grid{position:relative;flex:1;min-height:0;overflow:hidden}
+#p2corner{position:absolute;left:0;top:0;width:52px;height:24px;background:var(--hdr);border-right:1px solid var(--line2);border-bottom:1px solid var(--line2);z-index:3}
+#p2colhdr{position:absolute;left:52px;right:0;top:0;height:24px;overflow:hidden;background:var(--hdr);border-bottom:1px solid var(--line2);z-index:2}
+#p2rowhdr{position:absolute;left:0;top:24px;bottom:0;width:52px;overflow:hidden;background:var(--hdr);border-right:1px solid var(--line2);z-index:2}
+#p2body{position:absolute;left:52px;top:24px;right:0;bottom:0;overflow:auto}
+#p2spacer{position:absolute;left:0;top:0;width:1px;height:1px}
+#p2layer{position:absolute;left:0;top:0}
+#p2layer .c.n{text-align:right}
+#p2layer .c.cur{outline:2px solid var(--sel);outline-offset:-2px;z-index:1}
+#btnPane2.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+td.neg{color:var(--err);font-weight:700}

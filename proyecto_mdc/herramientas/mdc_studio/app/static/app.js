@@ -90,6 +90,9 @@ async function boot() {
       $('#loading').style.display = 'none';
       document.querySelectorAll('.views button').forEach(b => b.disabled = b.dataset.view !== 'archivos');
       setView('archivos');
+      const espera = setInterval(async () => {            // si llegan MdC (subidos aquí, en otra pestaña o a mano)
+        try { const x = await api('/api/estado'); if (x.mdcs.length) { clearInterval(espera); location.reload(); } } catch (err) { }
+      }, 3000);
       return;
     }
     await new Promise(r => setTimeout(r, 900));

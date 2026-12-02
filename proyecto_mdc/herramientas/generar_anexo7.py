@@ -250,7 +250,7 @@ def generar(files, anexo, salida=None, deflactor_negativo='informar', log=print)
                        'restaurar fórmula G')
 
     # ---------- 6. Deflactores negativos (con los valores que quedarán) ----------
-    negativos = []
+    negativos, valores = [], []
     for cod, (_p, hoja, r0, r1) in MDC.items():
         for r in range(r0, r1 + 1):
             src = V[cod][hoja]
@@ -259,6 +259,8 @@ def generar(files, anexo, salida=None, deflactor_negativo='informar', log=print)
                 continue
             bloquea = any(c in DEFLACTORES_VALIDADOS for c in malos)
             negativos.append((hoja, cod, r, af[hoja][f'D{r}'].value, ''.join(malos), bloquea))
+            valores.append({'hoja': hoja, 'mdc': cod, 'fila': r, 'id': af[hoja][f'D{r}'].value, 'perfil': src.get(f'E{r}'),
+                            'H': src.get(f'H{r}'), **{c: src.get(f'{c}{r}') for c in 'IKMO'}, 'bloquea': bloquea})
             if deflactor_negativo == 'cero':
                 # cadena de dependientes: cada fee depende del anterior y de su deflactor
                 fee = src[f'H{r}']
@@ -272,7 +274,7 @@ def generar(files, anexo, salida=None, deflactor_negativo='informar', log=print)
                         if not igual_num(src.get(f'{col}{r}'), val):
                             editar(hoja, f'{col}{r}', val, 'deflactor negativo → 0% (cadena)', cod)
 
-    out = {'chequeos': chequeos, 'avisos': avisos, 'log': reg, 'negativos': negativos, 'edits': edits,
+    out = {'chequeos': chequeos, 'avisos': avisos, 'log': reg, 'negativos': negativos, 'negativos_valores': valores, 'edits': edits,
            'salida': None, 'registro': None}
     if salida:
         write_package(anexo, salida, edits, {})
