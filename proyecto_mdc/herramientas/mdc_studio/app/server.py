@@ -11,6 +11,7 @@ from .libro import Libro
 from .proyecto import Proyecto
 from . import comparar as CMP
 from .visor import Visor, abrir_en_excel
+from .dependencias import Grafo
 from .catalogo_proyectos import CatalogoProyectos
 from .model import Workspace, parse_input
 from .sim import Simulador
@@ -21,20 +22,61 @@ WS: Workspace = None
 SIM: Simulador = None
 LIB: Libro = None
 VIS: Visor = None
+DEP: Grafo = None
 CATALOGO: CatalogoProyectos = None
 _proyecto_lock = threading.RLock()
+
+
+class AutoRecalc:
+    """Tras editar, recalcula en segundo plano solo los MdC con cambios (espera unos segundos por si siguen
+    editando). Se puede desactivar; requiere LibreOffice."""
+    ESPERA = 6
+
+    def __init__(self):
+        self.timer = None
+        self.lock = threading.Lock()
+
+    def activo(self, w):
+        return bool(w.soffice_path()) and (w._load_json('config_app.json', {}) or {}).get('auto_recalc', True)
+
+    def programar(self, segundos=None):
+        w = WS
+        if w is None or not self.activo(w):
+            return
+        with self.lock:
+            if self.timer:
+                self.timer.cancel()
+            self.timer = threading.Timer(segundos or self.ESPERA, self._correr, args=(w,))
+            self.timer.daemon = True
+            self.timer.start()
+
+    def _correr(self, w):
+        if w is not WS:                                   # se cambió de proyecto
+            return
+        if w.index_job.running or w.recalc_job.running or (LIB is not None and LIB.job['running']):
+            self.programar(8)
+            return
+        if not w.codigos_pendientes():
+            return
+        try:
+            w.recalc_parcial()
+        except Exception as e:  # el error se ve en el indicador de recálculo
+            w.recalc_job.error = str(e)
+
+
+AUTO = AutoRecalc()
 
 
 def abrir_workspace(pid):
     """Abre el proyecto pid: crea su Workspace, Simulador y Libro y los deja como globales.
     No cambia si el proyecto actual está leyendo, recalculando o corriendo una tarea del libro."""
-    global WS, SIM, LIB, VIS
+    global WS, SIM, LIB, VIS, DEP
     with _proyecto_lock:
         carpeta = CATALOGO.carpeta(pid)
         if WS is not None and (WS.index_job.running or WS.recalc_job.running or (LIB is not None and LIB.job['running'])):
             raise ValueError('El proyecto actual está leyendo, recalculando o corriendo una tarea: espere a que termine.')
         w = Workspace(str(carpeta))
-        WS, SIM, LIB, VIS = w, Simulador(w), Libro(w), Visor(w)
+        WS, SIM, LIB, VIS, DEP = w, Simulador(w), Libro(w), Visor(w), Grafo(w)
         CATALOGO.seleccionar(pid)
         w.start_index()
         return w
@@ -82,6 +124,47 @@ def estado():
 def _sin_trabajos(w):
     if w.index_job.running or w.recalc_job.running or (LIB is not None and LIB.job['running']):
         raise HTTPException(409, 'Hay un indexado o recálculo en curso; espere a que termine.')
+
+
+@app.post('/api/dependencias')
+async def dependencias(req: Request):
+    """Qué celdas dependen (por fórmulas) de las celdas dadas en un MdC."""
+    b = await _body(req)
+    w = need_ready()
+    celdas = [c for c in (b.get('celdas') or []) if __import__('re').fullmatch(r'[A-Za-z]{1,3}\d+', c)][:200]
+    if not celdas or b.get('code') not in w.codes:
+        raise HTTPException(400, 'Faltan MdC o celdas.')
+    r = DEP.dependientes(b['code'], b.get('sheet'), celdas)
+    if not b.get('todas_las_hojas'):
+        r['en_hoja'] = {k: v for k, v in r['en_hoja'].items() if k == b.get('hoja_vista', b.get('sheet'))}
+    return r
+
+
+@app.get('/api/impacto')
+def impacto():
+    """Qué cambió de verdad en el último recálculo automático."""
+    v = ws().latest_recalc()
+    if not v or not v.get('impacto'):
+        return {'version': v['id'] if v else None, 'impacto': {}}
+    return {'version': v['id'], 'ts': v.get('recalc_ts'), 'impacto': v['impacto']}
+
+
+@app.get('/api/auto-recalc')
+def auto_recalc_estado():
+    w = ws()
+    return {'activo': AUTO.activo(w), 'libreoffice': bool(w.soffice_path()), 'pendientes': w.codigos_pendientes() if w.ready else []}
+
+
+@app.post('/api/auto-recalc')
+async def auto_recalc_cambiar(req: Request):
+    w = ws()
+    b = await _body(req)
+    cfg = w._load_json('config_app.json', {}) or {}
+    cfg['auto_recalc'] = bool(b.get('activo'))
+    w._save_json('config_app.json', cfg)
+    if cfg['auto_recalc']:
+        AUTO.programar(1)
+    return {'activo': AUTO.activo(w)}
 
 
 @app.get('/api/archivos')
@@ -220,6 +303,8 @@ async def editar(req: Request):
         entry = w.edit(sheet, changes, label=body.get('label', ''))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if entry:
+        AUTO.programar()
     return {'ok': True, 'entrada': entry, 'sincronia': LIB.sincronia(sheet, entry)}
 
 
@@ -232,6 +317,7 @@ def registro():
 @app.post('/api/registro/{eid}/revertir')
 def revertir(eid: str):
     ws().revert(eid)
+    AUTO.programar()
     return {'ok': True}
 
 
@@ -291,6 +377,7 @@ async def sim_aplicar_margen(req: Request):
     if not b.get('codes'):
         raise HTTPException(400, 'Marque al menos un MdC en «Editar en».')
     entry = SIM.aplicar_margen(b['codes'], float(b['margen']), b.get('por_ls'))
+    AUTO.programar()
     return {'ok': True, 'entrada': entry}
 
 
@@ -304,6 +391,7 @@ async def sim_aplicar_parametro(req: Request):
         entry = SIM.aplicar_parametro(b['id'], b['codes'], float(b['valor']))
     except (StopIteration, ValueError) as e:
         raise HTTPException(400, str(e))
+    AUTO.programar()
     return {'ok': True, 'entrada': entry}
 
 
@@ -369,6 +457,7 @@ async def libro_propagar_registrar(req: Request):
         r = lib().registrar_propagacion(b.get('destinos'), b.get('forzar'))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    AUTO.programar()
     return {'ok': True, **r}
 
 

@@ -359,6 +359,7 @@ class Workspace:
         for (code, s, a) in ov:
             self._edited_sheets.setdefault(s, set()).add(a)
         self._unified.clear()
+        self._simcache = {}
 
     def original_content(self, code, sheet, addr):
         d = self._sheet(self.by_code(code), sheet)
@@ -386,6 +387,11 @@ class Workspace:
         if not v or code not in v['recalc']:
             return None, None
         path = v['recalc'][code]
+        try:
+            if os.path.abspath(path) == os.path.abspath(self.by_code(code)['path']):
+                return None, None                    # sin cambios: se usan los valores guardados del original
+        except KeyError:
+            return None, None
         key = ('vals', path, sheet)
         if key not in self._raw_mem:
             d = path + '.valores'
@@ -522,6 +528,18 @@ class Workspace:
                     if included is None or eid not in included:
                         row[i][2] |= 2
                         row[i][1] = None if is_formula(content) else content
+            # margen en vivo: precios simulados al instante (exactos) mientras no se recalcula
+            for code in self.codes:
+                sim = (self._sim_margen(code) or {}).get(sheet)
+                if not sim:
+                    continue
+                i = idx[code]
+                for a, v in sim.items():
+                    row = cells.get(a)
+                    if row is None or row[i][2] & 1:
+                        continue
+                    row[i][1] = v
+                    row[i][2] |= 4
             diff = set()
             for a in set(self.base_diff.get(sheet, ())) | set(self._edited_sheets.get(sheet, ())):
                 row = cells.get(a)
@@ -532,6 +550,112 @@ class Workspace:
             while len(self._unified) > 10:
                 self._unified.popitem(last=False)
             return u
+
+    # ------------------------------------------------------------------ margen en vivo
+    MESA_IDS = {'HELP-UNIT', 'RFP-01', 'RFP-02', 'RFP-03', 'RFP-04', 'RFP-05'}
+    HOJAS_ANEXO_MDC = {'02_Servicios': (8, 42), '03_Bloques': (8, 42), '04_Combinaciones': (8, 77), '05_Integral': (8, 42)}
+
+    def _valor_base(self, code, sheet, addr):
+        """Valor calculado vigente (última versión recalculada u original), sin el registro pendiente."""
+        vals, _ = self._values_override(code, sheet)
+        if vals is not None:
+            return vals.get(addr)
+        e = (self._sheet(self.by_code(code), sheet) or {}).get(addr)
+        return e[1] if e else None
+
+    def _perfil_ls(self, code):
+        out = {}
+        for r in range(120, 200):
+            b = self.original_content(code, 'PRICING', f'B{r}')
+            name = self._valor_base(code, 'PRICING', f'D{r}')
+            mm = re.search(r"LS(\d+)'?!", str(b))
+            if mm and isinstance(name, str):
+                out.setdefault(name.strip(), int(mm.group(1)))
+        return out
+
+    def factores_margen(self, code):
+        """{LS: factor} si hay cambios de margen (DASHBOARD!C9:C18 o D6) sin recalcular en ese MdC; si no, None.
+        Factor exacto por LS: (1 − m0 − t) / (1 − m1 − t)."""
+        v = self.latest_recalc()
+        inc = set(v['entries']) if v else set()
+        if not any(c == code and s == 'DASHBOARD' and eid not in inc and re.fullmatch(r'C(9|1[0-8])|D6', a)
+                   for (c, s, a), (_, eid) in self.overlay.items()):
+            return None
+        num = lambda x: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+        base = lambda s, a: self._valor_base(code, s, a)
+
+        def contenido(a):
+            ov = self.overlay.get((code, 'DASHBOARD', a))
+            return ov[0] if ov else self.original_content(code, 'DASHBOARD', a)
+
+        def margen(a, prof=0):
+            c = contenido(a)
+            if num(c) is not None:
+                return num(c)
+            if isinstance(c, str) and prof < 6:
+                m = re.fullmatch(r'=\+?\$?([A-Z]{1,3})\$?(\d+)', c.replace(' ', ''))
+                if m:
+                    return margen(m.group(1) + m.group(2), prof + 1)
+            return num(base('DASHBOARD', a))
+        f = {}
+        for i in range(1, 11):
+            m0, m1 = num(base('DASHBOARD', f'C{8 + i}')), margen(f'C{8 + i}')
+            t = (num(base('CONFIGURATION', 'C79')) or 0) + (num(base('CONFIGURATION', f'C{85 + i}')) or 0)
+            f[i] = 1.0 if m0 is None or m1 is None or 1 - m1 - t <= 0 else (1 - m0 - t) / (1 - m1 - t)
+        return f if any(abs(x - 1) > 1e-15 for x in f.values()) else None
+
+    def _sim_margen(self, code):
+        if not hasattr(self, '_simcache'):
+            self._simcache = {}
+        if code in self._simcache:
+            return self._simcache[code]
+        res = None
+        try:
+            f = self.factores_margen(code)
+        except KeyError:
+            f = None
+        if f:
+            res = {}
+            base = lambda s, a: self._valor_base(code, s, a)
+
+            def esc(sheet, addr, k):
+                val = base(sheet, addr)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    res.setdefault(sheet, {})[addr] = val * k
+            for i in range(1, 11):
+                for col in 'DEFGHIJK':
+                    esc('PRICING', f'{col}{15 + i}', f[i])
+                esc('DASHBOARD', f'D{8 + i}', f[i])
+                for col in 'CDEFGH':
+                    esc('INCOMES DETAIL', f'{col}{12 + i}', f[i])
+            pr = res.get('PRICING', {})
+            for col in 'FGH':
+                vs = [pr.get(f'{col}{r}', base('PRICING', f'{col}{r}')) for r in range(16, 26)]
+                if all(isinstance(x, (int, float)) for x in vs if x is not None):
+                    pr[f'{col}27'] = sum(x for x in vs if x is not None)
+            ds = res.get('DASHBOARD', {})
+            vs = [ds.get(f'D{r}', base('DASHBOARD', f'D{r}')) for r in range(9, 19)]
+            if all(isinstance(x, (int, float)) for x in vs if x is not None):
+                ds['D20'] = sum(x for x in vs if x is not None)
+            mapa = self._perfil_ls(code)
+            for r in range(229, 259):                          # tabla de precios por perfil (la lee el Anexo)
+                ls = mapa.get(str(base('PRICING', f'B{r}') or '').strip())
+                if ls:
+                    for col in ('D', 'E', 'F', 'X', 'Y', 'Z', 'AA', 'AB'):
+                        esc('PRICING', f'{col}{r}', f[ls])
+            for r in range(93, 99):                            # fee de Mesa (LS1)
+                esc('PRICING', f'G{r}', f[1])
+            for sheet, (r0, r1) in self.HOJAS_ANEXO_MDC.items():
+                for r in range(r0, r1 + 1):
+                    rid = base(sheet, f'D{r}')
+                    if not rid:
+                        continue
+                    ls = 1 if rid in self.MESA_IDS else mapa.get(str(base(sheet, f'E{r}') or '').strip())
+                    if ls:
+                        for col in 'HJLNP':
+                            esc(sheet, f'{col}{r}', f[ls])
+        self._simcache[code] = res
+        return res
 
     def sheet_info(self, sheet):
         meta = self.meta[sheet]
@@ -566,6 +690,7 @@ class Workspace:
             if a in u['diff']: flags |= 1
             if any(x[2] & 1 for x in row): flags |= 2
             if row[ai][2] & 2: flags |= 4
+            if row[ai][2] & 4: flags |= 32           # simulado al instante (margen)
             if is_formula(content): flags |= 8
             if isinstance(content, dict): flags |= 16
             shown = content['array'] if isinstance(content, dict) else content
@@ -705,7 +830,7 @@ class Workspace:
             with open(os.path.join(vdir, 'registro_cambios.csv'), 'w', encoding='utf-8-sig', newline='') as fh:
                 fh.write(self.journal_csv())
             v = {'id': vid, 'ts': now_iso(), 'dir': vdir, 'note': note, 'files': files,
-                 'entries': [e['id'] for e in self.journal], 'recalc': None}
+                 'entries': [e['id'] for e in self.journal], 'recalc': None, 'firma': self._firma()}
             self.versions.append(v)
             self._save_json('versiones.json', self.versions)
             return v
@@ -733,11 +858,93 @@ class Workspace:
                              'o abra los archivos de la versión en Excel (se recalculan al abrir).')
         threading.Thread(target=self._recalc, args=(v,), daemon=True).start()
 
-    def _recalc(self, v, workers=3):
-        """Recalcula los archivos de la versión con LibreOffice (varios procesos en paralelo)."""
+    def _firma(self):
+        """Por MdC, las entradas del registro que lo afectan: si cambia, ese MdC necesita recalcularse."""
+        f = {c: set() for c in self.codes}
+        for (c, s, a), (_, eid) in self.overlay.items():
+            if c in f:
+                f[c].add(eid)
+        return {c: sorted(v) for c, v in f.items()}
+
+    def codigos_pendientes(self):
+        """MdC cuyo registro de cambios no coincide con la última versión recalculada."""
+        prev = self.latest_recalc()
+        firma = self._firma()
+        if not prev or 'firma' not in prev:
+            return [c for c in self.codes if firma[c]]
+        pf = prev['firma']
+        return [c for c in self.codes if firma[c] != pf.get(c, []) or (firma[c] and c not in (prev.get('recalc') or {}))]
+
+    def recalc_parcial(self, nota='Recálculo automático'):
+        """Guarda versión y recalcula SOLO los MdC con cambios; los demás conservan sus valores válidos."""
+        pend = self.codigos_pendientes()
+        if not pend:
+            return None
+        prev = self.latest_recalc()
+        v = self.save_version(nota)
+        base = {}
+        for m in self.mdcs:
+            c = m['code']
+            if c in pend:
+                continue
+            base[c] = prev['recalc'][c] if prev and c in (prev.get('recalc') or {}) else m['path']
+        prev_paths = {c: (prev['recalc'][c] if prev and c in (prev.get('recalc') or {}) else self.by_code(c)['path']) for c in pend}
+
+        def impacto():                                   # antes de dar el recálculo por terminado
+            self.recalc_job.msg = 'Comparando valores antes y después…'
+            try:
+                v['impacto'] = {c: self._impacto(c, prev_paths[c], v['recalc'][c]) for c in pend if c in (v.get('recalc') or {})}
+                with self.lock:
+                    self._save_json('versiones.json', self.versions)
+            except Exception as e:  # el impacto es informativo
+                v['impacto_error'] = str(e)
+        self._recalc(v, solo=set(pend), base=base, despues=impacto)
+        return v
+
+    def _valores_libro(self, code, path):
+        m = self.by_code(code)
+        if os.path.abspath(path) == os.path.abspath(m['path']):
+            return {s: {a: e[1] for a, e in (self._sheet(m, s) or {}).items()} for s in self._book_index(m)}
+        d = path + '.valores'
+        if not os.path.exists(os.path.join(d, 'indice.json')):
+            self._store_values(path)
+        with open(os.path.join(d, 'indice.json'), encoding='utf-8') as fh:
+            idx = json.load(fh)
+        out = {}
+        for s, f in idx.items():
+            with open(os.path.join(d, f), 'rb') as fh:
+                out[s] = pickle.load(fh)
+        return out
+
+    def _impacto(self, code, antes_path, despues_path):
+        """Qué cambió de verdad al recalcular: celdas con valor distinto por hoja, líneas del Anexo y totales."""
+        A, B = self._valores_libro(code, antes_path), self._valores_libro(code, despues_path)
+        num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+        distinto = lambda a, b: (abs(a - b) > 1e-9 * max(1, abs(a))) if num(a) and num(b) else a != b
+        por_hoja, total = [], 0
+        for s in B:
+            a_, b_ = A.get(s, {}), B[s]
+            n = sum(1 for k in set(a_) | set(b_) if distinto(a_.get(k), b_.get(k)))
+            if n:
+                por_hoja.append([s, n]); total += n
+        anexo = []
+        for s, (r0, r1) in self.HOJAS_ANEXO_MDC.items():
+            a_, b_ = A.get(s, {}), B.get(s, {})
+            for r in range(r0, r1 + 1):
+                x, y = a_.get(f'H{r}'), b_.get(f'H{r}')
+                if num(x) and num(y) and distinto(x, y):
+                    anexo.append([s, r, b_.get(f'D{r}'), b_.get(f'E{r}'), x, y, (y / x - 1) if x else None])
+        tot = [[k, A.get(k.split('!')[0], {}).get(k.split('!')[1]), B.get(k.split('!')[0], {}).get(k.split('!')[1])]
+               for k in ('PRICING!H27', 'DASHBOARD!D20')]
+        return {'celdas': total, 'por_hoja': sorted(por_hoja, key=lambda x: -x[1])[:20], 'anexo': anexo, 'totales': tot}
+
+    def _recalc(self, v, workers=3, solo=None, base=None, despues=None):
+        """Recalcula los archivos de la versión con LibreOffice (varios procesos en paralelo).
+        solo: recalcular solo esos códigos; base: rutas ya válidas para el resto."""
         from concurrent.futures import ThreadPoolExecutor
         job = self.recalc_job
-        job.running, job.error, job.done, job.total = True, None, 0, len(v['files'])
+        items = [(c, p) for c, p in v['files'].items() if not solo or c in solo]
+        job.running, job.error, job.done, job.total = True, None, 0, len(items)
         soffice = self.soffice_path()
         outdir = os.path.join(v['dir'], '_recalculado')
         os.makedirs(outdir, exist_ok=True)
@@ -767,18 +974,21 @@ class Workspace:
             finally:
                 shutil.rmtree(prof, ignore_errors=True)
                 job.done += 1
-                job.msg = f'Recalculando con LibreOffice ({job.done}/{job.total} listos)'
+                job.msg = f'Recalculando {", ".join(c for c, _ in items)} con LibreOffice ({job.done}/{job.total} listos)'
 
-        job.msg = f'Recalculando con LibreOffice (0/{job.total} listos, {workers} en paralelo)'
+        job.msg = f'Recalculando {", ".join(c for c, _ in items)} con LibreOffice (0/{job.total} listos)'
         try:
             with ThreadPoolExecutor(max_workers=workers) as ex:
-                list(ex.map(one, list(v['files'].items())))
+                list(ex.map(one, items))
             with self.lock:
-                v['recalc'] = done
+                v['recalc'] = {**(base or {}), **done}
+                self._simcache = {}
                 v['recalc_ts'] = now_iso()
                 self._save_json('versiones.json', self.versions)
                 self._raw_mem = OrderedDict((k, x) for k, x in self._raw_mem.items() if k[0] != 'vals')
                 self._unified.clear()
+            if despues and not errors:
+                despues()
             job.msg = 'Listo'
             if errors:
                 job.error = '; '.join(errors)

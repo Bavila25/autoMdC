@@ -76,6 +76,7 @@
       <label class="tog"><input type="checkbox" id="optFormulas"> Ver fórmulas</label>
       <label class="tog"><input type="checkbox" id="optTabsDiff"> Solo hojas que difieren</label>
       <label class="tog" title="Rellenos, color de letra y negritas del Excel"><input type="checkbox" id="optColores"> Colores de Excel</label>
+      <label class="tog" title="Tras editar, recalcula en segundo plano solo los MdC con cambios (LibreOffice)"><input type="checkbox" id="optAuto"> Recalcular al editar</label>
       <input id="tabFilter" placeholder="Buscar hoja…">
     </div>
     <div id="tabs"></div>
@@ -103,6 +104,7 @@
     <main id="lnMain"><div class="hint">Cargando…</div></main>
   </div>
 </div>
+<div id="impModal" class="modal" hidden><div class="card mbox" id="impBox"></div></div>
 <div id="crearModal" class="modal" hidden><div class="card mbox" id="crearBox"></div></div>
 
 <div id="loading">

@@ -140,8 +140,10 @@ async function pollJobs() {
   const e = await loadEstado();
   if (wasRunning && !e.recalculo.running) {
     if (e.recalculo.error) toast('Recalculo con error: ' + e.recalculo.error, true);
-    else toast('Recalculo terminado: los valores ya reflejan la versión guardada.');
+    else toast('Recalculo terminado: los valores ya reflejan los cambios.');
+    S.pend = null; S.pendOrigen = null;
     await refreshAll();
+    if (!e.recalculo.error) mostrarImpacto();
   }
 }
 async function refreshAll() {
@@ -225,9 +227,11 @@ async function openSheet(name, keepPos = false) {
   const body = $('#body');
   if (same) { body.scrollTop = prev.st; body.scrollLeft = prev.sl; } else { body.scrollTop = 0; body.scrollLeft = 0; }
   S.fmt = { excel: {}, comentarios: {}, notas: {} };
+  S.pend = null;
   renderGrid();
   selectCell(Math.min(S.sel.vr, S.rowMap.length - 1), S.sel.c, false);
   loadFmt();
+  if (S.pendOrigen) marcarDependientes(S.pendOrigen.code, S.pendOrigen.sheet, S.pendOrigen.celdas, true);
 }
 function buildRowMap() {
   const info = S.info;
@@ -314,6 +318,7 @@ function renderGrid() {
         if (d.flags & 2) cls += ' e';
         if (d.flags & 4) cls += ' s';
         if (d.flags & 16) cls += ' ro';
+        if (d.flags & 32) cls += ' sim';
         if (typeof val === 'string' && val.startsWith('#')) cls += ' err';
       } else if (d === undefined) cls += ' dim';
       const insel = v >= ra && v <= rb && c >= ca && c <= cb;
@@ -321,8 +326,11 @@ function renderGrid() {
       if (v === S.sel.vr && c === S.sel.c) cls += ' cur';
       const a = colName(c) + r, sty = estiloCelda(a, insel && !(v === S.sel.vr && c === S.sel.c && ra === rb && ca === cb));
       if (S.fmt.comentarios[a]) cls += ' cm';
+      if (S.pend && S.pend.has(a)) cls += ' pend';
       if (S.fmt.notas[a] && S.fmt.notas[a].nota) cls += ' nt';
-      const tit = (S.fmt.comentarios[a] || (S.fmt.notas[a] && S.fmt.notas[a].nota)) ? ` title="${esc(tituloCelda(a))}"` : '';
+      const tit = (S.fmt.comentarios[a] || (S.fmt.notas[a] && S.fmt.notas[a].nota)) ? ` title="${esc(tituloCelda(a))}"`
+        : (d && d.flags & 32) ? ' title="≈ Precio simulado al instante por el cambio de margen (exacto). Se confirma al recalcular."'
+        : (S.pend && S.pend.has(a)) ? ' title="⟳ Depende de una celda editada: se actualiza al terminar el recálculo"' : '';
       h += `<div class="${cls}" data-r="${v}" data-c="${c}"${tit} style="left:${S.colX[c - 1]}px;top:${v * ROWH}px;width:${w}px;${sty}">${esc(txt)}</div>`;
     }
   }
@@ -445,6 +453,7 @@ async function commit(cambios, label = '') {
     toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${ALS(new Set(r.entrada.cells.map(c => c.code)))}`);
     await afterEdit();
     if (r.sincronia && r.sincronia.length) mostrarSincronia(S.sheet, r.sincronia);
+    marcarDependientes(S.active, S.sheet, [...new Set(r.entrada.cells.filter(c => c.code === S.active).map(c => c.addr))]);
   } catch (e) { toast(e.message, true); }
 }
 async function afterEdit() {
@@ -743,6 +752,10 @@ function pintarNotaInsp(addr) {
   const cm = S.fmt.comentarios[addr], nt = S.fmt.notas[addr] || {}, ex = S.fmt.excel[addr];
   const [ra, rb, ca, cb] = selRange(), n = (rb - ra + 1) * (cb - ca + 1);
   const div = el('div', { className: 'notabox' });
+  const dep = el('div', { className: 'notabox' });
+  dep.innerHTML = `<h4>Lo ligado <span class="sub">${n > 1 ? n + ' celdas' : addr}</span></h4><button class="mini" id="btnDep">¿Qué depende de esta celda?</button><div id="depRes"></div>`;
+  box.appendChild(dep);
+  $('#btnDep').onclick = verDependientes;
   div.innerHTML = `<h4>Color y comentario <span class="sub">${n > 1 ? n + ' celdas seleccionadas' : addr}</span></h4>
     ${ex && ex[0] ? `<div class="hint">Color de Excel: <span class="sw2" style="background:#${ex[0]}"></span> #${ex[0]}</div>` : ''}
     ${cm ? `<div class="cmx"><b>Comentario de Excel${cm.autor ? ' · ' + esc(cm.autor) : ''}</b><div>${esc(cm.texto).replace(/\n/g, '<br>')}</div></div>` : ''}
@@ -767,3 +780,62 @@ function pintarNotaInsp(addr) {
   $('#notaGuardar').onclick = () => enviar({ nota: $('#notaTxt').value });
   $('#notaTxt').addEventListener('keydown', e => e.stopPropagation());
 }
+
+/* ---------------------------------------------------------------- lo ligado: dependencias e impacto */
+async function marcarDependientes(code, sheet, celdas, silencioso = false) {
+  if (!celdas || !celdas.length) return;
+  try {
+    const r = await api('/api/dependencias', { method: 'POST', body: JSON.stringify({ code, sheet, celdas: celdas.slice(0, 200), hoja_vista: S.sheet }) });
+    if (code !== S.active) return;
+    S.pendOrigen = { code, sheet, celdas };
+    S.pend = new Set(r.en_hoja[S.sheet] || []);
+    renderGrid();
+    if (!silencioso && r.total) {
+      const auto = S.estado && S.estado.libreoffice;
+      toast(`${celdas.length > 1 ? celdas.length + ' celdas alimentan' : celdas[0] + ' alimenta'} ${NF0.format(r.total)}${r.cortado ? '+' : ''} celdas de ${AL(code)}`
+        + (r.anexo.length ? ` · ${r.anexo.length} líneas del Anexo` : '') + (r.claves.includes('PRICING!H27') ? ' · el precio total' : '')
+        + (auto ? ' · recalculando en segundo plano…' : ''));
+    }
+  } catch (e) { /* informativo */ }
+}
+async function verDependientes() {
+  const [ra, rb, ca, cb] = selRange(), celdas = [];
+  for (let v = ra; v <= rb; v++) for (let c = ca; c <= cb; c++) celdas.push(addrOf(v, c));
+  const box = $('#depRes'); if (!box) return;
+  box.innerHTML = '<div class="hint">Buscando… (la primera vez arma el mapa de fórmulas del MdC, ≈ 20 s)</div>';
+  try {
+    const r = await api('/api/dependencias', { method: 'POST', body: JSON.stringify({ code: S.active, sheet: S.sheet, celdas: celdas.slice(0, 200), hoja_vista: S.sheet }) });
+    S.pend = new Set(r.en_hoja[S.sheet] || []); renderGrid();
+    box.innerHTML = r.total ? `<div><b>${NF0.format(r.total)}${r.cortado ? '+' : ''}</b> celdas dependen de ${celdas.length > 1 ? 'la selección' : celdas[0]} en ${esc(AL(S.active))} (por fórmulas; puede incluir celdas que no cambien de valor).</div>
+      ${r.claves.length ? `<div class="hint">Llega a: ${r.claves.map(esc).join(', ')}</div>` : ''}
+      <table class="t"><tr><th>Hoja</th><th>Celdas</th></tr>${r.por_hoja.slice(0, 10).map(([h, n, ej]) => `<tr><td><a href="#" data-dep="${esc(h)}|${esc(ej[0])}">${esc(h)}</a></td><td>${NF0.format(n)}</td></tr>`).join('')}</table>
+      ${r.anexo.length ? `<div class="hint" style="margin-top:6px"><b>Líneas del Anexo dentro del MdC (${r.anexo.length}):</b> ${r.anexo.slice(0, 14).map(a => `${esc(a[0].slice(0, 2))} ${esc(a[2])}`).join(' · ')}${r.anexo.length > 14 ? ' …' : ''}</div>` : '<div class="hint">No llega a las líneas del Anexo.</div>'}
+      ${r.dinamicas ? '<div class="hint">El MdC tiene fórmulas con INDIRECT/OFFSET: esas dependencias no se siguen.</div>' : ''}
+      <div class="hint">En la grilla quedan marcadas con borde violeta. Lo exacto (qué valores cambian) se ve al terminar el recálculo.</div>`
+      : `<div class="hint">Ninguna fórmula de ${esc(AL(S.active))} usa ${celdas.length > 1 ? 'esta selección' : celdas[0]}.</div>`;
+    box.querySelectorAll('[data-dep]').forEach(a => a.onclick = ev => { ev.preventDefault(); const [h, x] = a.dataset.dep.split('|'); S.pendOrigen = { code: S.active, sheet: S.sheet, celdas }; openAt(h, x); });
+  } catch (e) { box.innerHTML = `<div class="warn">${esc(e.message)}</div>`; }
+}
+async function mostrarImpacto() {
+  let d; try { d = await api('/api/impacto'); } catch (e) { return; }
+  const imp = Object.entries(d.impacto || {}); if (!imp.length) return;
+  const pct = v => v == null ? '—' : (v > 0 ? '+' : '') + PCT.format(v);
+  let h = `<h2>Qué cambió al recalcular <span class="sub">versión ${esc(d.version)} · valores antes y después</span></h2>`;
+  for (const [code, x] of imp) {
+    h += `<h3>${esc(AL(code))} · ${NF0.format(x.celdas)} celdas con otro valor</h3>
+      <div class="hint">${x.totales.map(([k, a, b]) => `${esc(k)}: ${fmt(a)} → <b>${fmt(b)}</b> (${typeof a === 'number' && a ? pct(b / a - 1) : '—'})`).join(' · ')}</div>
+      <div class="hint">Por hoja: ${x.por_hoja.slice(0, 10).map(([s, n]) => `${esc(s)} ${NF0.format(n)}`).join(' · ')}</div>`;
+    if (x.anexo.length) {
+      h += `<div class="scroll" style="max-height:280px"><table class="t"><tr><th>Hoja</th><th>Fila</th><th>ID</th><th style="text-align:left">Perfil</th><th>Fee A1 antes</th><th>después</th><th>Δ</th></tr>`
+        + x.anexo.map(a => `<tr><td>${esc(a[0])}</td><td>${a[1]}</td><td>${esc(a[2] ?? '')}</td><td class="lab" style="text-align:left">${esc(a[3] ?? '')}</td><td>${fmt(a[4])}</td><td><b>${fmt(a[5])}</b></td><td class="dif">${pct(a[6])}</td></tr>`).join('') + '</table></div>';
+    } else h += '<div class="hint">Ninguna línea del Anexo cambió su Fee A1.</div>';
+  }
+  h += `<p class="hint">Para llevarlo al Anexo 7: vista Libro → «Actualizar todo» (reutiliza este recálculo).</p><div class="mfoot"><button class="primary" id="impOk">Entendido</button></div>`;
+  $('#impBox').innerHTML = h; $('#impModal').hidden = false;
+  $('#impOk').onclick = () => { $('#impModal').hidden = true; };
+}
+(async function autoRecalcUI() {
+  const cb = $('#optAuto'); if (!cb) return;
+  try { const a = await api('/api/auto-recalc'); cb.checked = a.activo; cb.disabled = !a.libreoffice; if (!a.libreoffice) cb.parentElement.title = 'Requiere LibreOffice instalado'; } catch (e) { }
+  cb.onchange = async () => { try { const a = await api('/api/auto-recalc', { method: 'POST', body: JSON.stringify({ activo: cb.checked }) }); cb.checked = a.activo; toast(a.activo ? 'Recálculo al editar activado' : 'Recálculo al editar desactivado: use «Actualizar todo» o «Recalcular»'); } catch (e) { toast(e.message, true); } };
+})();

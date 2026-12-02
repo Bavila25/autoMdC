@@ -207,7 +207,25 @@ Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studi
   que se ve o en todo el ámbito «Editar en». Triángulo azul = comentario propio. En el panel derecho también (incluido el Anexo).
 - Se guardan en el proyecto (`notas.json`), no modifican los xlsx, y se exportan con «Exportar notas (CSV)».
 
-## 12. Notas del modelo
+## 12. Lo ligado: editar y ver cambiar todo
+
+- **Recalcular al editar** (casilla abajo; requiere LibreOffice): unos segundos después de su último cambio, la app
+  guarda una versión y recalcula **solo los MdC con cambios** (≈ 1-2 min por MdC, en segundo plano). Los demás conservan
+  sus valores válidos, así el Anexo y «Actualizar todo» reutilizan ese recálculo. Al terminar, la ventana **«Qué cambió al
+  recalcular»** muestra las celdas con otro valor por hoja, el precio total y cada línea del Anexo con su Fee A1 antes y
+  después.
+- **Margen en vivo**: si edita el margen (`DASHBOARD!D6` o `C9:C18`), los precios de ese MdC (PRICING, DASHBOARD,
+  INCOMES DETAIL y las líneas del Anexo dentro del MdC) cambian **al instante** con el factor exacto
+  (1 − m₀ − t)/(1 − m₁ − t) por línea de servicio; se ven en cursiva con «≈» hasta que el recálculo los confirma.
+  Verificado: 1.241 celdas simuladas = recálculo real (diferencia ≤ 4e-15).
+- **¿Qué depende de esta celda?** (inspector, sección «Lo ligado»): las celdas que la usan por fórmulas, por hoja, y si
+  llega a las líneas del Anexo o al precio total. Al editar, las celdas ligadas de la hoja se marcan con borde violeta ⟳
+  hasta que termina el recálculo. Es por fórmulas: puede incluir celdas que no cambian de valor (lo exacto lo da la
+  ventana «Qué cambió»). No sigue INDIRECT/OFFSET ni vínculos a otros libros.
+- La tasa de un perfil sale de su sueldo (banda de `LSn!F`): un cambio de sueldo o de tasa sigue el mismo camino.
+- Para llevar el cambio a los otros MdC: el aviso de sincronía («Propagar a …») o la vista Libro (propagación).
+
+## 13. Notas del modelo
 
 - El **margen** que usan los precios es `DASHBOARD!C9:C18` (una celda por LS: LS1 = C9 … LS10 = C18).
   - En los MdC originales, `DASHBOARD!D6` («Insert Margin here») no alimenta los precios.
