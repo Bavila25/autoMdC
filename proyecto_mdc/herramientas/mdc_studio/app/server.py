@@ -113,6 +113,9 @@ def bloque(sheet: str, r0: int, r1: int, c0: int, c1: int, activo: str):
 
 @app.get('/api/celda')
 def celda(sheet: str, addr: str, activo: str):
+    import re
+    if not re.fullmatch(r'[A-Za-z]{1,3}[0-9]+', addr or ''):
+        raise HTTPException(400, f'Celda inválida: {addr!r}')
     return need_ready().cell_detail(sheet, addr.upper(), activo)
 
 
