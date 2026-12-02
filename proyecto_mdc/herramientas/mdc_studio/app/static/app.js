@@ -78,7 +78,12 @@ async function boot() {
   while (!e.ready) {
     $('#loadMsg').textContent = e.indexado.error ? '⚠ ' + e.indexado.error : (e.indexado.msg || 'Indexando…');
     $('#loadBar').style.width = (e.indexado.total ? 100 * e.indexado.done / e.indexado.total : 5) + '%';
-    if (!e.mdcs.length) { $('#loadMsg').innerHTML = `No hay MdC en <code>${esc(e.workspace)}\\originales</code>. Copie allí los xlsx y reinicie.`; }
+    if (!e.mdcs.length && !e.indexado.running) {   // espacio vacío: ir directo a subir archivos
+      $('#loading').style.display = 'none';
+      document.querySelectorAll('.views button').forEach(b => b.disabled = b.dataset.view !== 'archivos');
+      setView('archivos');
+      return;
+    }
     await new Promise(r => setTimeout(r, 900));
     e = await loadEstado();
   }
@@ -103,6 +108,7 @@ async function refreshAll() {
   S.sheets = e.hojas; renderTabs();
   if (S.view === 'panel') renderPanel();
   else if (S.view === 'sim') renderSim();
+  else if (S.view === 'archivos') renderArchivos();
   else await openSheet(S.sheet, true);
 }
 
@@ -129,7 +135,7 @@ function renderChips() {
 function setActive(code) {
   S.active = code; renderChips();
   S.blocks.clear();
-  if (S.view === 'panel') renderPanel(); else if (S.view === 'sim') paintSim(); else { renderGrid(); selectCell(S.sel.vr, S.sel.c, false); }
+  if (S.view === 'panel') renderPanel(); else if (S.view === 'sim') paintSim(); else if (S.view === 'archivos') renderArchivos(); else { renderGrid(); selectCell(S.sel.vr, S.sel.c, false); }
 }
 $('#scopeAll').onclick = () => { S.scope = new Set(S.codes); renderChips(); };
 $('#scopeActive').onclick = () => { S.scope = new Set([S.active]); renderChips(); };
@@ -516,8 +522,9 @@ function setView(v) {
   S.view = v;
   document.querySelectorAll('.views button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
   $('#hojaView').hidden = v !== 'hoja'; $('#panelView').hidden = v !== 'panel'; $('#simView').hidden = v !== 'sim';
+  $('#archivosView').hidden = v !== 'archivos';
   $('#hojaView').style.display = v === 'hoja' ? 'flex' : 'none';
-  if (v === 'panel') renderPanel(); else if (v === 'sim') renderSim(); else { renderGrid(); }
+  if (v === 'panel') renderPanel(); else if (v === 'sim') renderSim(); else if (v === 'archivos') renderArchivos(); else { renderGrid(); }
 }
 $('#btnRegistro').onclick = async () => { setView('panel'); setTimeout(() => $('#registro')?.scrollIntoView({ behavior: 'smooth' }), 300); };
 $('#btnGuardar').onclick = async () => {

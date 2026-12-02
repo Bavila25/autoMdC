@@ -2,10 +2,11 @@ import os
 import threading
 import webbrowser
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from . import archivos
 from .model import Workspace, parse_input
 from .sim import Simulador
 
@@ -51,6 +52,47 @@ def estado():
             'cambios': len(w.journal), 'versiones': w.versions[-10:],
             'pendientes': w.pending_by_code() if w.ready else {},
             'libreoffice': bool(w.soffice_path()), 'workspace': w.root}
+
+
+# ------------------------------------------------------------------ archivos del espacio de trabajo
+def _sin_trabajos(w):
+    if w.index_job.running or w.recalc_job.running:
+        raise HTTPException(409, 'Hay un indexado o recálculo en curso; espere a que termine.')
+
+
+@app.get('/api/archivos')
+def archivos_listar():
+    return archivos.listar(ws())
+
+
+@app.post('/api/archivos/subir')
+def archivos_subir(files: list[UploadFile] = File(...)):
+    """Sube uno o varios xlsx/xlsm a originales/. El anterior del mismo escenario va a _retirados/."""
+    w = ws()
+    _sin_trabajos(w)
+    try:
+        r = archivos.recibir(w, [(f.filename, f.file) for f in files])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if r['reindexar']:
+        w.reload()
+    return {'ok': True, **r}
+
+
+@app.post('/api/archivos/retirar')
+async def archivos_retirar(req: Request):
+    w = ws()
+    _sin_trabajos(w)
+    body = await req.json()
+    try:
+        r = archivos.retirar(w, body.get('file'))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except FileNotFoundError:
+        raise HTTPException(404, 'El archivo ya no está en originales/')
+    if r['reindexar']:
+        w.reload()
+    return {'ok': True, **r}
 
 
 @app.get('/api/hoja')

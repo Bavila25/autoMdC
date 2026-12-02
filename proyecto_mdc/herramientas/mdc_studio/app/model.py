@@ -211,6 +211,18 @@ class Workspace:
         self._save_json('mdcs.json', [{k: m[k] for k in ('file', 'code', 'name', 'color')} for m in mdcs])
         self.codes = [m['code'] for m in mdcs]
 
+    def reload(self):
+        """Vuelve a descubrir los MdC de originales/ y los reindexa (tras subir o retirar archivos)."""
+        if self.index_job.running or self.recalc_job.running:
+            raise RuntimeError('Hay un indexado o recálculo en curso; espere a que termine.')
+        with self.lock:
+            self.meta, self.base_diff, self.matrix = {}, {}, {}
+            self._unified.clear()
+            self._raw_mem.clear()
+            self.discover()
+            self.index_job.running = True   # evita que la app se vea "lista" antes de arrancar el hilo
+        self.start_index()
+
     # ------------------------------------------------------------------ indexado
     def start_index(self):
         t = threading.Thread(target=self._index, daemon=True)
@@ -558,6 +570,8 @@ class Workspace:
         saved = set(self.versions[-1]['entries']) if self.versions else set()
         out = {c: {'celdas': 0, 'sin_guardar': 0} for c in self.codes}
         for (code, s, a), (content, eid) in self.overlay.items():
+            if code not in out:   # MdC retirado del espacio de trabajo
+                continue
             if canon(content) == canon(self.original_content(code, s, a)):
                 continue
             out[code]['celdas'] += 1

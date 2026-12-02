@@ -226,3 +226,16 @@ table.t td.pctc{color:#6b7280}
 table.t caption{caption-side:top;text-align:left;font-size:11.5px;color:var(--mut);padding-bottom:6px}
 table.t th .sw{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
 input.pin{width:110px;border:1px solid var(--line2);border-radius:4px;padding:3px 6px;text-align:right}
+
+/* archivos */
+#archivosView{flex:1;overflow:auto;padding:16px 20px 60px}
+.drop{border:2px dashed var(--line2);border-radius:10px;padding:26px;text-align:center;color:var(--mut);transition:.15s}
+.drop.on{border-color:var(--acc);background:var(--acc2);color:var(--txt)}
+.drop b{color:var(--txt)}
+.esc{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.esc .it{border:1px solid var(--line);border-radius:9px;padding:9px 12px;border-left:4px solid var(--line2)}
+.esc .it.ok{border-left-color:var(--editbar)}
+.esc .it.falta{border-left-color:var(--err);background:#fef2f2}
+.esc .it .f{font-size:10.5px;color:var(--mut);word-break:break-all;margin-top:3px}
+.badge{display:inline-block;font-size:10.5px;font-weight:700;border-radius:8px;padding:1px 7px;background:var(--hdr);color:#374151}
+.badge.mdc{background:#eef2ff;color:#4338ca}.badge.anexo{background:#ecfdf5;color:#047857}.badge.otro{background:#f3f4f6;color:#4b5563}

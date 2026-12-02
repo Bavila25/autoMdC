@@ -14,7 +14,15 @@ python -m pip install -r requirements.txt
 
 ## 2. Preparar el espacio de trabajo
 
-Copie los MdC (.xlsx) en `workspace/originales/`. La app reconoce cada escenario por el nombre del archivo:
+Abra la app y vaya a la vista **Archivos** (si el espacio está vacío, la app abre ahí sola). Arrastre o elija los xlsx:
+los 6 MdC, el Anexo 7 y, si quiere, libros de apoyo (.xlsm). Usted decide qué sube.
+
+- Los archivos quedan en `workspace/originales/`, **solo en su equipo**: esa carpeta está fuera de git.
+- Al subir un MdC de un escenario que ya existe (o un Anexo nuevo), el anterior se mueve a `originales/_retirados/AAAAMMDD_hhmmss/`. **Nunca se borra nada.** Lo mismo con el botón *Retirar*.
+- Si cambian los MdC, la app los reindexa sola (los que ya conocía salen del caché al instante).
+- La tarjeta «Libro de 6 MdC + Anexo» muestra qué escenario falta.
+
+También puede copiarlos a mano en `workspace/originales/` y reiniciar. La app reconoce cada escenario por el nombre del archivo:
 
 | Archivo contiene     | Código | Escenario                         |
 |----------------------|--------|-----------------------------------|
