@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>MdC Studio · BBVA Perú</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><span class="logo">▦</span> MdC Studio <small>BBVA Perú 2027-2031</small></div>
+  <div class="views">
+    <button data-view="hoja" class="view on">Hojas</button>
+    <button data-view="panel" class="view">Panel</button>
+    <button data-view="sim" class="view">Simulador</button>
+  </div>
+  <div class="spacer"></div>
+  <div id="jobs" class="jobs"></div>
+  <button id="btnRegistro" class="ghost" title="Registro de cambios">Registro <b id="nCambios">0</b></button>
+  <button id="btnGuardar" class="primary" title="Escribe los cambios en una copia de cada xlsx (salida/AAAAMMDD_hhmmss)">Guardar versión</button>
+  <button id="btnRecalc" class="ghost" title="Recalcula la última versión guardada con LibreOffice para ver el efecto en precios">Recalcular</button>
+</header>
+
+<div id="mdcbar">
+  <div class="grp"><span class="lbl">Ver</span><div id="verChips" class="chips"></div></div>
+  <div class="grp"><span class="lbl">Editar en</span><div id="scopeChips" class="chips"></div>
+    <button id="scopeAll" class="mini">Todos</button><button id="scopeActive" class="mini">Solo el que veo</button></div>
+</div>
+
+<section id="hojaView">
+  <div id="fbar">
+    <div id="addr" class="addr">A1</div>
+    <div id="ctx" class="ctx"></div>
+    <span class="fx">ƒx</span>
+    <input id="fx" spellcheck="false" autocomplete="off" placeholder="Valor o fórmula (sintaxis Excel en inglés: =SUM(A1:A3)) · Enter aplica al ámbito «Editar en»">
+    <div id="scopeHint" class="scopehint"></div>
+    <div class="nav">
+      <button id="prevDiff" class="mini" title="Diferencia anterior (Shift+F8)">◀</button>
+      <span id="diffPos" class="diffpos"></span>
+      <button id="nextDiff" class="mini" title="Siguiente diferencia (F8)">▶</button>
+    </div>
+  </div>
+  <div id="main">
+    <div id="grid" tabindex="0">
+      <div id="corner"></div>
+      <div id="colhdr"><div id="colhdrIn"></div></div>
+      <div id="rowhdr"><div id="rowhdrIn"></div></div>
+      <div id="body"><div id="spacer"></div><div id="layer"></div></div>
+      <div id="tip" class="tip"></div>
+    </div>
+    <aside id="insp">
+      <div class="insp-empty">Seleccione una celda para ver sus valores en cada MdC.</div>
+    </aside>
+  </div>
+  <footer id="tabsbar">
+    <div class="tabtools">
+      <label class="tog"><input type="checkbox" id="optDiff"> Solo filas con diferencias</label>
+      <label class="tog"><input type="checkbox" id="optFormulas"> Ver fórmulas</label>
+      <label class="tog"><input type="checkbox" id="optTabsDiff"> Solo hojas que difieren</label>
+      <input id="tabFilter" placeholder="Buscar hoja…">
+    </div>
+    <div id="tabs"></div>
+  </footer>
+</section>
+
+<section id="panelView" hidden></section>
+<section id="simView" hidden></section>
+
+<div id="loading">
+  <div class="card">
+    <div class="logo big">▦</div>
+    <h2>Preparando los MdC</h2>
+    <p id="loadMsg">Iniciando…</p>
+    <div class="bar"><div id="loadBar"></div></div>
+    <p class="hint">La primera vez lee todas las hojas de cada xlsx (1-2 min). Después usa el caché.</p>
+  </div>
+</div>
+<div id="toast"></div>
+<script src="/static/app.js"></script>
+<script src="/static/sim.js"></script>
+</body>
+</html>

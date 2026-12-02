@@ -1,0 +1,674 @@
+/* MdC Studio · interfaz tipo Excel para editar varios MdC a la vez */
+'use strict';
+const $ = s => document.querySelector(s);
+const el = (tag, attrs = {}, html = '') => { const e = document.createElement(tag); Object.assign(e, attrs); if (html) e.innerHTML = html; return e; };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const NF0 = new Intl.NumberFormat('es-CL', { maximumFractionDigits: 0 });
+const NF2 = new Intl.NumberFormat('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const NF4 = new Intl.NumberFormat('es-CL', { maximumFractionDigits: 4 });
+const PCT = new Intl.NumberFormat('es-CL', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 2 });
+
+const ROWH = 22, BR = 60, BC = 30, HDRW = 52, HDRH = 24;
+const S = {
+  mdcs: [], codes: [], active: null, scope: new Set(), sheets: [], sheet: null, info: null,
+  rowMap: [], rowIndex: new Map(), colX: [0], colW: [], blocks: new Map(), inflight: new Set(),
+  sel: { vr: 0, c: 1 }, anchor: null, diffOnly: false, formulas: false, tabsDiffOnly: false,
+  view: 'hoja', estado: null, diffCells: [], diffSet: new Set(), editSet: new Set(), lastDetail: null,
+};
+
+/* ---------------------------------------------------------------- utilidades */
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch (e) { }
+    throw new Error(msg);
+  }
+  return r.json();
+}
+function toast(msg, bad = false) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show' + (bad ? ' bad' : '');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.className = '', bad ? 6000 : 2600);
+}
+function colName(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+function colNum(s) { let n = 0; for (const ch of s) n = n * 26 + ch.charCodeAt(0) - 64; return n; }
+function splitAddr(a) { const m = /^([A-Z]+)(\d+)$/.exec(a); return [colNum(m[1]), +m[2]]; }
+function fmt(v) {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'boolean') return v ? 'VERDADERO' : 'FALSO';
+  if (typeof v === 'number') {
+    if (!isFinite(v)) return String(v);
+    if (Number.isInteger(v)) return NF0.format(v);
+    const a = Math.abs(v);
+    if (a >= 1) return NF2.format(v);
+    return NF4.format(v);
+  }
+  return String(v);
+}
+function fmtInd(v, kind) {
+  if (typeof v !== 'number') return v == null ? '—' : esc(v);
+  if (kind === 'pct') return PCT.format(v);
+  return Math.abs(v) >= 100 ? NF0.format(v) : NF2.format(v);
+}
+function color(code) { return (S.mdcs.find(m => m.code === code) || {}).color || '#888'; }
+const idxOf = code => S.codes.indexOf(code);
+
+/* ---------------------------------------------------------------- estado general */
+async function loadEstado() {
+  const e = await api('/api/estado');
+  S.estado = e;
+  if (!S.mdcs.length) {
+    S.mdcs = e.mdcs; S.codes = e.mdcs.map(m => m.code);
+    S.active = S.codes[0]; S.scope = new Set(S.codes);
+    renderChips();
+  }
+  $('#nCambios').textContent = e.cambios;
+  const jobs = [];
+  if (e.indexado.running) jobs.push(`⟳ ${e.indexado.msg}`);
+  if (e.recalculo.running) jobs.push(`⟳ ${e.recalculo.msg} (${e.recalculo.done}/${e.recalculo.total})`);
+  if (e.recalculo.error) jobs.push(`⚠ Recalculo: ${e.recalculo.error}`);
+  $('#jobs').textContent = jobs.join(' · ');
+  $('#btnRecalc').disabled = !e.libreoffice || !e.versiones.length || e.recalculo.running;
+  $('#btnRecalc').title = e.libreoffice ? 'Recalcula la última versión guardada con LibreOffice' : 'LibreOffice no está instalado: abra la versión en Excel para recalcular';
+  return e;
+}
+
+async function boot() {
+  let e = await loadEstado();
+  while (!e.ready) {
+    $('#loadMsg').textContent = e.indexado.error ? '⚠ ' + e.indexado.error : (e.indexado.msg || 'Indexando…');
+    $('#loadBar').style.width = (e.indexado.total ? 100 * e.indexado.done / e.indexado.total : 5) + '%';
+    if (!e.mdcs.length) { $('#loadMsg').innerHTML = `No hay MdC en <code>${esc(e.workspace)}\\originales</code>. Copie allí los xlsx y reinicie.`; }
+    await new Promise(r => setTimeout(r, 900));
+    e = await loadEstado();
+  }
+  $('#loading').style.display = 'none';
+  S.sheets = e.hojas;
+  renderTabs();
+  const first = S.sheets.find(s => s.sheet === 'Dimensionamiento') || S.sheets[0];
+  await openSheet(first.sheet);
+  setInterval(pollJobs, 2500);
+}
+async function pollJobs() {
+  const wasRunning = S.estado && S.estado.recalculo.running;
+  const e = await loadEstado();
+  if (wasRunning && !e.recalculo.running) {
+    if (e.recalculo.error) toast('Recalculo con error: ' + e.recalculo.error, true);
+    else toast('Recalculo terminado: los valores ya reflejan la versión guardada.');
+    await refreshAll();
+  }
+}
+async function refreshAll() {
+  const e = await loadEstado();
+  S.sheets = e.hojas; renderTabs();
+  if (S.view === 'panel') renderPanel();
+  else if (S.view === 'sim') renderSim();
+  else await openSheet(S.sheet, true);
+}
+
+/* ---------------------------------------------------------------- chips de MdC */
+function renderChips() {
+  const ver = $('#verChips'), sc = $('#scopeChips');
+  ver.innerHTML = ''; sc.innerHTML = '';
+  for (const m of S.mdcs) {
+    const on = m.code === S.active;
+    const c = el('span', { className: 'chip' + (on ? ' on' : ''), title: `${m.name}\n${m.file}` },
+      `<span class="dot" style="background:${on ? '#fff' : m.color}"></span>${esc(m.code)}`);
+    if (on) c.style.background = m.color, c.style.borderColor = m.color;
+    c.onclick = () => setActive(m.code);
+    ver.appendChild(c);
+    const s = S.scope.has(m.code);
+    const k = el('span', { className: 'chip scope' + (s ? ' on' : ''), title: 'Incluir/excluir de las ediciones' },
+      `<span class="box" style="${s ? `background:${m.color};border-color:${m.color}` : ''}">${s ? '✓' : ''}</span>${esc(m.code)}`);
+    k.onclick = () => { s ? S.scope.delete(m.code) : S.scope.add(m.code); renderChips(); };
+    sc.appendChild(k);
+  }
+  const n = S.scope.size;
+  $('#scopeHint').innerHTML = n === S.codes.length ? 'Aplica a <b>todos</b>' : n === 0 ? '<b style="color:#b91c1c">Sin MdC para editar</b>' : `Aplica a <b>${[...S.scope].join(', ')}</b>`;
+}
+function setActive(code) {
+  S.active = code; renderChips();
+  S.blocks.clear();
+  if (S.view === 'panel') renderPanel(); else if (S.view === 'sim') paintSim(); else { renderGrid(); selectCell(S.sel.vr, S.sel.c, false); }
+}
+$('#scopeAll').onclick = () => { S.scope = new Set(S.codes); renderChips(); };
+$('#scopeActive').onclick = () => { S.scope = new Set([S.active]); renderChips(); };
+
+/* ---------------------------------------------------------------- pestañas */
+function renderTabs() {
+  const box = $('#tabs'); box.innerHTML = '';
+  const f = $('#tabFilter').value.trim().toLowerCase();
+  for (const s of S.sheets) {
+    if (f && !s.sheet.toLowerCase().includes(f)) continue;
+    if (S.tabsDiffOnly && !s.n_diff && !s.n_edit) continue;
+    const t = el('div', { className: 'tab' + (s.sheet === S.sheet ? ' on' : '') + (s.state !== 'visible' ? ' hidden' : '') });
+    let h = esc(s.sheet);
+    if (s.n_diff) h += `<span class="bd d" title="celdas que difieren entre MdC">${s.n_diff}</span>`;
+    if (s.n_edit) h += `<span class="bd e" title="celdas editadas">✎${s.n_edit}</span>`;
+    if (s.present.length < S.codes.length) h += `<span class="bd p" title="solo existe en: ${s.present.join(', ')}">${s.present.length}/${S.codes.length}</span>`;
+    t.innerHTML = h;
+    t.title = s.state !== 'visible' ? 'Hoja oculta en Excel' : '';
+    t.onclick = () => { if (S.view !== 'hoja') setView('hoja'); openSheet(s.sheet); };
+    box.appendChild(t);
+    if (s.sheet === S.sheet) setTimeout(() => t.scrollIntoView({ block: 'nearest', inline: 'nearest' }), 0);
+  }
+}
+$('#tabFilter').oninput = renderTabs;
+$('#optTabsDiff').onchange = e => { S.tabsDiffOnly = e.target.checked; renderTabs(); };
+
+/* ---------------------------------------------------------------- hoja / grilla */
+async function openSheet(name, keepPos = false) {
+  const prev = { sheet: S.sheet, vr: S.sel.vr, c: S.sel.c, st: $('#body').scrollTop, sl: $('#body').scrollLeft };
+  const info = await api('/api/hoja?sheet=' + encodeURIComponent(name));
+  S.sheet = name; S.info = info; S.blocks.clear(); S.inflight.clear();
+  S.diffCells = info.diff_cells; S.diffSet = new Set(info.diff_cells); S.editSet = new Set(info.edit_cells);
+  S.diffRows = new Set(info.diff_rows); S.editRows = new Set(info.edit_rows);
+  // columnas
+  const n = Math.max(info.max_col + 3, 26);
+  S.colW = [0]; S.colX = [0];
+  for (let c = 1; c <= n; c++) {
+    const w = info.widths[c] ?? info.widths[String(c)];
+    const px = w === undefined ? 80 : (w === 0 ? 0 : Math.max(18, Math.round(w * 7 + 5)));
+    S.colW.push(px); S.colX.push(S.colX[c - 1] + px);
+  }
+  buildRowMap();
+  const same = keepPos && prev.sheet === name;
+  if (!same) { S.sel = { vr: 0, c: 1 }; S.anchor = null; }
+  renderTabs();
+  const body = $('#body');
+  if (same) { body.scrollTop = prev.st; body.scrollLeft = prev.sl; } else { body.scrollTop = 0; body.scrollLeft = 0; }
+  renderGrid();
+  selectCell(Math.min(S.sel.vr, S.rowMap.length - 1), S.sel.c, false);
+}
+function buildRowMap() {
+  const info = S.info;
+  if (S.diffOnly) {
+    const rows = new Set([...info.diff_rows, ...info.edit_rows]);
+    for (let r = 1; r <= Math.min(3, info.max_row); r++) rows.add(r); // encabezados
+    S.rowMap = [...rows].sort((a, b) => a - b);
+  } else {
+    S.rowMap = Array.from({ length: info.max_row + 20 }, (_, i) => i + 1);
+  }
+  S.rowIndex = new Map(S.rowMap.map((r, i) => [r, i]));
+  $('#spacer').style.width = S.colX[S.colX.length - 1] + 'px';
+  $('#spacer').style.height = (S.rowMap.length * ROWH) + 'px';
+}
+$('#optDiff').onchange = e => {
+  S.diffOnly = e.target.checked;
+  const real = S.rowMap[S.sel.vr];
+  buildRowMap();
+  const vr = S.rowIndex.has(real) ? S.rowIndex.get(real) : 0;
+  renderGrid(); selectCell(vr, S.sel.c, true);
+};
+$('#optFormulas').onchange = e => { S.formulas = e.target.checked; renderGrid(); };
+
+function colAt(x) { // binary search
+  let lo = 1, hi = S.colX.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (S.colX[mid] <= x) lo = mid + 1; else hi = mid; }
+  return Math.min(lo, S.colX.length - 1);
+}
+function cellData(r, c) {
+  const b = S.blocks.get(`${Math.floor((r - 1) / BR)}:${Math.floor((c - 1) / BC)}`);
+  if (!b) return undefined;
+  return b.get(r * 100000 + c) || null;
+}
+function ensureBlocks(rows, c0, c1) {
+  const need = new Set();
+  for (const r of rows) for (let bc = Math.floor((c0 - 1) / BC); bc <= Math.floor((c1 - 1) / BC); bc++) need.add(`${Math.floor((r - 1) / BR)}:${bc}`);
+  for (const k of need) {
+    if (S.blocks.has(k) || S.inflight.has(k)) continue;
+    S.inflight.add(k);
+    const [br, bc] = k.split(':').map(Number);
+    const sheet = S.sheet, active = S.active;
+    api(`/api/bloque?sheet=${encodeURIComponent(sheet)}&r0=${br * BR + 1}&r1=${br * BR + BR}&c0=${bc * BC + 1}&c1=${bc * BC + BC}&activo=${active}`)
+      .then(d => {
+        S.inflight.delete(k);
+        if (sheet !== S.sheet || active !== S.active) return;
+        const m = new Map();
+        for (const [r, c, vals, content, flags] of d.cells) m.set(r * 100000 + c, { vals, content, flags });
+        S.blocks.set(k, m);
+        scheduleRender();
+      }).catch(() => S.inflight.delete(k));
+  }
+}
+let rafPending = false;
+function scheduleRender() { if (!rafPending) { rafPending = true; requestAnimationFrame(() => { rafPending = false; renderGrid(); }); } }
+$('#body').addEventListener('scroll', scheduleRender);
+window.addEventListener('resize', scheduleRender);
+
+function renderGrid() {
+  if (!S.info) return;
+  const body = $('#body');
+  const st = body.scrollTop, sl = body.scrollLeft, vh = body.clientHeight, vw = body.clientWidth;
+  const vr0 = Math.max(0, Math.floor(st / ROWH) - 2), vr1 = Math.min(S.rowMap.length - 1, Math.ceil((st + vh) / ROWH) + 2);
+  const c0 = Math.max(1, colAt(sl) - 1), c1 = Math.min(S.colX.length - 1, colAt(sl + vw) + 1);
+  const realRows = []; for (let v = vr0; v <= vr1; v++) realRows.push(S.rowMap[v]);
+  ensureBlocks(realRows, c0, c1);
+  const ai = idxOf(S.active);
+  const selR = S.rowMap[S.sel.vr];
+  const [ra, rb, ca, cb] = selRange();
+  let h = '';
+  for (let v = vr0; v <= vr1; v++) {
+    const r = S.rowMap[v];
+    for (let c = c0; c <= c1; c++) {
+      const w = S.colW[c]; if (!w) continue;
+      const d = cellData(r, c);
+      let txt = '', cls = 'c';
+      if (d) {
+        const val = d.vals[ai];
+        if (S.formulas || (val === null && d.content !== null && typeof d.content === 'string' && !d.content.startsWith('='))) txt = d.content ?? '';
+        else if (val === null && d.content && String(d.content).startsWith('=')) { txt = (d.flags & 4) ? '⟳ ' + d.content : ''; }
+        else txt = fmt(val);
+        if (typeof val === 'number' && !S.formulas) cls += ' num';
+        cls += (d.flags & 8) ? ' f' : ' k';
+        if (d.flags & 1) cls += ' d';
+        if (d.flags & 2) cls += ' e';
+        if (d.flags & 4) cls += ' s';
+        if (d.flags & 16) cls += ' ro';
+        if (typeof val === 'string' && val.startsWith('#')) cls += ' err';
+      } else if (d === undefined) cls += ' dim';
+      if (v >= ra && v <= rb && c >= ca && c <= cb) cls += ' insel';
+      if (v === S.sel.vr && c === S.sel.c) cls += ' cur';
+      h += `<div class="${cls}" data-r="${v}" data-c="${c}" style="left:${S.colX[c - 1]}px;top:${v * ROWH}px;width:${w}px">${esc(txt)}</div>`;
+    }
+  }
+  $('#layer').innerHTML = h;
+  // encabezados
+  const diffCols = new Set(); for (const a of S.diffCells) diffCols.add(splitAddr(a)[0]);
+  let ch = '';
+  for (let c = c0; c <= c1; c++) {
+    const w = S.colW[c]; if (!w) continue;
+    ch += `<div class="ch${c >= ca && c <= cb ? ' sel' : ''}${diffCols.has(c) ? ' hasdiff' : ''}" style="left:${S.colX[c - 1]}px;width:${w}px">${colName(c)}</div>`;
+  }
+  $('#colhdrIn').innerHTML = ch; $('#colhdrIn').style.transform = `translateX(${-sl}px)`;
+  let rh = '';
+  for (let v = vr0; v <= vr1; v++) {
+    const r = S.rowMap[v];
+    rh += `<div class="rh${v >= ra && v <= rb ? ' sel' : ''}${S.editRows.has(r) ? ' hasedit' : S.diffRows.has(r) ? ' hasdiff' : ''}" style="top:${v * ROWH}px">${r}</div>`;
+  }
+  $('#rowhdrIn').innerHTML = rh; $('#rowhdrIn').style.transform = `translateY(${-st}px)`;
+}
+function selRange() {
+  const a = S.anchor || S.sel;
+  return [Math.min(a.vr, S.sel.vr), Math.max(a.vr, S.sel.vr), Math.min(a.c, S.sel.c), Math.max(a.c, S.sel.c)];
+}
+function addrOf(vr, c) { return colName(c) + S.rowMap[vr]; }
+
+/* ---------------------------------------------------------------- selección / navegación */
+function selectCell(vr, c, scroll = true, extend = false) {
+  vr = Math.max(0, Math.min(S.rowMap.length - 1, vr)); c = Math.max(1, Math.min(S.colX.length - 1, c));
+  if (extend) { if (!S.anchor) S.anchor = { ...S.sel }; } else S.anchor = null;
+  S.sel = { vr, c };
+  const addr = addrOf(vr, c);
+  $('#addr').textContent = addr;
+  const d = cellData(S.rowMap[vr], c);
+  if (document.activeElement !== $('#fx')) $('#fx').value = d && d.content != null ? String(d.content) : '';
+  if (scroll) {
+    const body = $('#body');
+    const top = vr * ROWH, left = S.colX[c - 1], right = S.colX[c];
+    if (top < body.scrollTop) body.scrollTop = top;
+    else if (top + ROWH > body.scrollTop + body.clientHeight) body.scrollTop = top + ROWH - body.clientHeight;
+    if (left < body.scrollLeft) body.scrollLeft = left;
+    else if (right > body.scrollLeft + body.clientWidth) body.scrollLeft = right - body.clientWidth;
+  }
+  const i = S.diffCells.indexOf(addr);
+  $('#diffPos').textContent = S.diffCells.length ? (i >= 0 ? `${i + 1} / ${S.diffCells.length}` : `${S.diffCells.length} dif.`) : 'sin dif.';
+  renderGrid();
+  loadInspector();
+}
+let inspTimer = null, inspSeq = 0;
+function loadInspector() {
+  clearTimeout(inspTimer);
+  inspTimer = setTimeout(async () => {
+    const seq = ++inspSeq, addr = addrOf(S.sel.vr, S.sel.c), sheet = S.sheet;
+    const d = await api(`/api/celda?sheet=${encodeURIComponent(sheet)}&addr=${addr}&activo=${S.active}`);
+    if (seq !== inspSeq) return;
+    S.lastDetail = d;
+    renderInspector(d);
+    const me = d.per.find(p => p.code === S.active);
+    if (document.activeElement !== $('#fx')) $('#fx').value = me && me.content != null ? String(me.content) : '';
+    $('#ctx').textContent = [d.row_label, d.col_label].filter(Boolean).join('  ▸  ');
+    $('#ctx').title = $('#ctx').textContent;
+  }, 90);
+}
+function renderInspector(d) {
+  const box = $('#insp');
+  const variants = d.groups.length;
+  let h = `<div class="ih"><h3>${d.addr}</h3><span class="sh">${esc(d.sheet)}</span></div>
+    <div class="labels">${d.row_label ? `<div><b>Fila</b>${esc(d.row_label)}</div>` : ''}${d.col_label ? `<div><b>Columna</b>${esc(d.col_label)}</div>` : ''}</div>`;
+  h += variants > 1
+    ? `<div class="status diff">≠ Distinta entre MdC: <b>${variants} variantes</b></div>`
+    : `<div class="status same">= Igual en los ${d.per.length} MdC</div>`;
+  if (variants > 1) {
+    h += '<div class="groups">';
+    for (const g of d.groups) {
+      const p = d.per.find(x => x.code === g[0]);
+      h += `<div class="g"><div class="who">${g.map(c => `<span class="tag" style="background:${color(c)}">${c}</span>`).join('')}</div>
+        <code>${esc(p.content ?? '(vacía)')}</code>${p.content != null && String(p.content).startsWith('=') ? `<div class="val">= ${esc(fmt(p.value))}</div>` : ''}</div>`;
+    }
+    h += '</div>';
+  }
+  h += '<table class="per">';
+  for (const p of d.per) {
+    const badges = (p.edited ? '<span class="badge ed">editada</span>' : '') + (p.stale ? '<span class="badge st" title="Valor sin recalcular: guarde una versión y recalcule">⟳</span>' : '');
+    h += `<tr class="${p.edited ? 'edited' : ''}${p.present ? '' : ' absent'}" data-code="${p.code}">
+      <td class="code"><i style="background:${p.color}"></i>${p.code}${badges}</td>
+      <td class="v" title="${esc(fmt(p.value))}">${esc(fmt(p.value))}</td>
+      <td><input value="${esc(p.content ?? '')}" ${p.array || !p.present ? 'disabled' : ''} title="${p.array ? 'Fórmula matricial: editar en Excel' : 'Enter: aplicar solo a ' + p.code}"></td>
+      <td class="acts"><button data-act="all" title="Copiar este contenido a todos los MdC del ámbito">⇉</button>${p.edited ? `<button data-act="orig" title="Restaurar el original de ${p.code}">↺</button>` : ''}</td></tr>`;
+  }
+  h += '</table>';
+  h += `<div class="insp-foot"><button id="igualar" class="mini">Igualar ámbito al que veo (${S.active})</button></div>
+    <p class="hint">Enter en una fila edita solo ese MdC. La barra ƒx aplica a los MdC marcados en «Editar en».</p>`;
+  box.innerHTML = h;
+  box.querySelectorAll('tr[data-code]').forEach(tr => {
+    const code = tr.dataset.code, inp = tr.querySelector('input');
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); commit([{ addr: d.addr, texto: inp.value, ambito: [code] }], `Edición ${code} ${d.addr}`); }
+      if (ev.key === 'Escape') { inp.blur(); $('#grid').focus(); }
+    });
+    tr.querySelectorAll('button').forEach(b => b.onclick = () => {
+      const p = d.per.find(x => x.code === code);
+      if (b.dataset.act === 'all') commit([{ addr: d.addr, texto: p.content == null ? '' : String(p.content), ambito: [...S.scope] }], `Copiar ${code} → ámbito ${d.addr}`);
+      if (b.dataset.act === 'orig') commit([{ addr: d.addr, texto: p.original == null ? '' : String(p.original), ambito: [code] }], `Restaurar original ${code} ${d.addr}`);
+    });
+  });
+  $('#igualar').onclick = () => {
+    const p = d.per.find(x => x.code === S.active);
+    commit([{ addr: d.addr, texto: p.content == null ? '' : String(p.content), ambito: [...S.scope] }], `Igualar a ${S.active} ${d.addr}`);
+  };
+}
+
+/* ---------------------------------------------------------------- edición */
+async function commit(cambios, label = '') {
+  if (!cambios.length) return;
+  if (cambios.some(c => !c.ambito.length)) { toast('Marque al menos un MdC en «Editar en».', true); return; }
+  try {
+    const r = await api('/api/editar', { method: 'POST', body: JSON.stringify({ sheet: S.sheet, label, cambios }) });
+    if (!r.entrada) { toast('Sin cambios (el contenido ya era ese).'); return; }
+    const n = r.entrada.cells.length;
+    toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${[...new Set(r.entrada.cells.map(c => c.code))].join(', ')}`);
+    await afterEdit();
+  } catch (e) { toast(e.message, true); }
+}
+async function afterEdit() {
+  const e = await loadEstado(); S.sheets = e.hojas;
+  await openSheet(S.sheet, true);
+}
+$('#fx').addEventListener('keydown', ev => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    const [ra, rb, ca, cb] = selRange();
+    const cambios = [];
+    for (let v = ra; v <= rb; v++) for (let c = ca; c <= cb; c++) cambios.push({ addr: addrOf(v, c), texto: $('#fx').value, ambito: [...S.scope] });
+    commit(cambios, `${$('#fx').value.slice(0, 40)} → ${addrOf(ra, ca)}${cambios.length > 1 ? ':' + addrOf(rb, cb) : ''}`);
+    $('#grid').focus();
+    selectCell(S.sel.vr + 1, S.sel.c);
+  } else if (ev.key === 'Escape') {
+    ev.preventDefault(); selectCell(S.sel.vr, S.sel.c, false); $('#grid').focus();
+  }
+});
+
+/* ---------------------------------------------------------------- mouse y teclado en la grilla */
+let dragging = false;
+$('#layer').addEventListener('mousedown', ev => {
+  const t = ev.target.closest('.c'); if (!t) return;
+  $('#grid').focus();
+  selectCell(+t.dataset.r, +t.dataset.c, false, ev.shiftKey);
+  dragging = true; ev.preventDefault();
+});
+$('#layer').addEventListener('mousemove', ev => {
+  const t = ev.target.closest('.c');
+  if (dragging && t) { if (!S.anchor) S.anchor = { ...S.sel }; S.sel = { vr: +t.dataset.r, c: +t.dataset.c }; renderGrid(); }
+  showTip(ev, t);
+});
+document.addEventListener('mouseup', () => { if (dragging) { dragging = false; loadInspector(); } });
+$('#layer').addEventListener('mouseleave', () => { $('#tip').style.display = 'none'; });
+$('#layer').addEventListener('dblclick', () => { $('#fx').focus(); });
+
+function showTip(ev, t) {
+  const tip = $('#tip');
+  if (!t) { tip.style.display = 'none'; return; }
+  const v = +t.dataset.r, c = +t.dataset.c, d = cellData(S.rowMap[v], c);
+  if (!d || !(d.flags & 1)) { tip.style.display = 'none'; return; }
+  let h = `<b>${addrOf(v, c)}</b> · distinta entre MdC<table>`;
+  S.codes.forEach((code, i) => { h += `<tr><td><span class="sw" style="background:${color(code)}"></span>${code}</td><td style="text-align:right">${esc(fmt(d.vals[i]))}</td></tr>`; });
+  tip.innerHTML = h + '</table>';
+  const g = $('#grid').getBoundingClientRect();
+  tip.style.display = 'block';
+  tip.style.left = Math.min(ev.clientX - g.left + 14, g.width - tip.offsetWidth - 8) + 'px';
+  tip.style.top = Math.min(ev.clientY - g.top + 16, g.height - tip.offsetHeight - 8) + 'px';
+}
+
+$('#grid').addEventListener('keydown', ev => {
+  if (S.view !== 'hoja') return;
+  const k = ev.key, sh = ev.shiftKey, ctrl = ev.ctrlKey || ev.metaKey;
+  const page = Math.floor($('#body').clientHeight / ROWH) - 1;
+  const mv = (dv, dc) => { ev.preventDefault(); selectCell(S.sel.vr + dv, S.sel.c + dc, true, sh); };
+  if (k === 'ArrowDown') return mv(ctrl ? S.rowMap.length : 1, 0);
+  if (k === 'ArrowUp') return mv(ctrl ? -S.rowMap.length : -1, 0);
+  if (k === 'ArrowRight') return mv(0, 1);
+  if (k === 'ArrowLeft') return mv(0, -1);
+  if (k === 'PageDown') return mv(page, 0);
+  if (k === 'PageUp') return mv(-page, 0);
+  if (k === 'Tab') { ev.preventDefault(); return selectCell(S.sel.vr, S.sel.c + (sh ? -1 : 1)); }
+  if (k === 'Enter') { ev.preventDefault(); return selectCell(S.sel.vr + (sh ? -1 : 1), S.sel.c); }
+  if (k === 'Home') { ev.preventDefault(); return selectCell(ctrl ? 0 : S.sel.vr, 1); }
+  if (k === 'F2') { ev.preventDefault(); const f = $('#fx'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); return; }
+  if (k === 'F8') { ev.preventDefault(); return jumpDiff(sh ? -1 : 1); }
+  if (k === 'Delete' || k === 'Backspace') {
+    ev.preventDefault();
+    const [ra, rb, ca, cb] = selRange(); const n = (rb - ra + 1) * (cb - ca + 1);
+    if (n > 30 && !confirm(`¿Vaciar ${n} celdas en ${[...S.scope].join(', ')}?`)) return;
+    const cambios = [];
+    for (let v = ra; v <= rb; v++) for (let c = ca; c <= cb; c++) cambios.push({ addr: addrOf(v, c), texto: '', ambito: [...S.scope] });
+    return commit(cambios, `Vaciar ${addrOf(ra, ca)}${n > 1 ? ':' + addrOf(rb, cb) : ''}`);
+  }
+  if (ctrl && (k === 'c' || k === 'C')) { ev.preventDefault(); return copySel(); }
+  if (ctrl && k === '`') { ev.preventDefault(); $('#optFormulas').click(); return; }
+  if (!ctrl && !ev.altKey && k.length === 1) { const f = $('#fx'); f.value = ''; f.focus(); }
+});
+function copySel() {
+  const [ra, rb, ca, cb] = selRange(); const lines = [];
+  for (let v = ra; v <= rb; v++) {
+    const row = [];
+    for (let c = ca; c <= cb; c++) { const d = cellData(S.rowMap[v], c); row.push(d && d.content != null ? String(d.content) : ''); }
+    lines.push(row.join('\t'));
+  }
+  navigator.clipboard.writeText(lines.join('\n')).then(() => toast(`Copiadas ${(rb - ra + 1) * (cb - ca + 1)} celdas (contenido de ${S.active})`));
+}
+document.addEventListener('paste', ev => {
+  if (S.view !== 'hoja' || document.activeElement !== $('#grid')) return;
+  const text = (ev.clipboardData || window.clipboardData).getData('text');
+  if (!text) return;
+  ev.preventDefault();
+  const rows = text.replace(/\r/g, '').replace(/\n$/, '').split('\n').map(l => l.split('\t'));
+  const cambios = [];
+  rows.forEach((row, i) => row.forEach((val, j) => {
+    const vr = S.sel.vr + i, c = S.sel.c + j;
+    if (vr < S.rowMap.length) cambios.push({ addr: addrOf(vr, c), texto: val, ambito: [...S.scope] });
+  }));
+  if (cambios.length > 200 && !confirm(`¿Pegar ${cambios.length} celdas en ${[...S.scope].join(', ')}?`)) return;
+  commit(cambios, `Pegar ${rows.length}×${rows[0].length} en ${addrOf(S.sel.vr, S.sel.c)}`);
+});
+function jumpDiff(dir) {
+  if (!S.diffCells.length) return toast('Esta hoja no tiene diferencias entre MdC.');
+  const cur = [S.rowMap[S.sel.vr], S.sel.c];
+  const key = a => { const [c, r] = splitAddr(a); return r * 100000 + c; };
+  const ck = cur[0] * 100000 + cur[1];
+  let target;
+  if (dir > 0) target = S.diffCells.find(a => key(a) > ck) || S.diffCells[0];
+  else target = [...S.diffCells].reverse().find(a => key(a) < ck) || S.diffCells[S.diffCells.length - 1];
+  goTo(target);
+}
+function goTo(addr) {
+  const [c, r] = splitAddr(addr);
+  if (!S.rowIndex.has(r)) { S.diffOnly = false; $('#optDiff').checked = false; buildRowMap(); }
+  selectCell(S.rowIndex.get(r), c, true);
+  $('#grid').focus();
+}
+$('#nextDiff').onclick = () => jumpDiff(1);
+$('#prevDiff').onclick = () => jumpDiff(-1);
+
+/* ---------------------------------------------------------------- vistas */
+document.querySelectorAll('.views button').forEach(b => b.onclick = () => setView(b.dataset.view));
+function setView(v) {
+  S.view = v;
+  document.querySelectorAll('.views button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  $('#hojaView').hidden = v !== 'hoja'; $('#panelView').hidden = v !== 'panel'; $('#simView').hidden = v !== 'sim';
+  $('#hojaView').style.display = v === 'hoja' ? 'flex' : 'none';
+  if (v === 'panel') renderPanel(); else if (v === 'sim') renderSim(); else { renderGrid(); }
+}
+$('#btnRegistro').onclick = async () => { setView('panel'); setTimeout(() => $('#registro')?.scrollIntoView({ behavior: 'smooth' }), 300); };
+$('#btnGuardar').onclick = async () => {
+  const pend = Object.values(S.estado.pendientes || {}).reduce((a, p) => a + p.sin_guardar, 0);
+  if (!confirm(`Se escribirá una copia de cada MdC en workspace/salida con los cambios del registro${pend ? ` (${pend} celdas sin guardar)` : ''}. Los originales no se modifican. ¿Continuar?`)) return;
+  try {
+    $('#btnGuardar').disabled = true; toast('Guardando versión…');
+    const r = await api('/api/guardar', { method: 'POST', body: JSON.stringify({}) });
+    toast(`Versión ${r.version.id} guardada en ${r.version.dir}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, true); } finally { $('#btnGuardar').disabled = false; }
+};
+$('#btnRecalc').onclick = async () => {
+  if (!confirm('Recalcular la última versión guardada con LibreOffice (≈1-2 min por MdC). Puede seguir trabajando mientras tanto. ¿Continuar?')) return;
+  try { await api('/api/recalcular', { method: 'POST', body: JSON.stringify({}) }); toast('Recalculo iniciado…'); loadEstado(); }
+  catch (e) { toast(e.message, true); }
+};
+
+/* ---------------------------------------------------------------- panel de observabilidad */
+async function renderPanel() {
+  const box = $('#panelView');
+  box.innerHTML = '<div class="empty">Cargando panel…</div>';
+  const p = await api('/api/panel');
+  const ai = idxOf(S.active);
+  const hdr = S.codes.map(c => `<th class="${c === S.active ? 'act' : ''}"><span class="sw" style="background:${color(c)}"></span>${c}</th>`).join('');
+  let h = '<div class="pgrid">';
+  // tarjetas de MdC
+  h += `<div class="card span12"><h2>MdC en el espacio de trabajo <span class="sub">clic = comparar contra ese MdC · celdas distintas = diferencias de contenido vs el MdC seleccionado</span></h2><div class="mcards">`;
+  for (const m of S.mdcs) {
+    const i = idxOf(m.code), pend = p.pendientes[m.code] || { celdas: 0, sin_guardar: 0 };
+    const vr = p.versiones.length ? p.versiones[p.versiones.length - 1] : null;
+    const estado = vr && vr.recalc && vr.recalc[m.code] ? `recalculado ${vr.id}` : vr ? `guardado ${vr.id}` : 'original';
+    h += `<div class="mc${m.code === S.active ? ' on' : ''}" data-code="${m.code}" style="border-top-color:${m.color}">
+      <div class="t" style="color:${m.color}">${m.code}</div><div class="nm">${esc(m.name)}</div>
+      <div class="kv"><span>Celdas distintas vs ${S.active}</span><span>${m.code === S.active ? '—' : NF0.format(p.matriz[ai][i])}</span></div>
+      <div class="kv"><span>Celdas editadas</span><span>${pend.celdas}${pend.sin_guardar ? ` <small style="color:#b45309">(${pend.sin_guardar} sin guardar)</small>` : ''}</span></div>
+      <div class="kv"><span>Valores</span><span>${estado}</span></div>
+      <div class="file">${esc(m.file)}</div></div>`;
+  }
+  h += '</div></div>';
+  // indicadores
+  h += `<div class="card span7"><h2>Indicadores clave <span class="sub">Δ vs ${S.active} · ⟳ = sin recalcular · clic = ir a la celda</span></h2><div class="scroll"><table class="t"><tr><th>Indicador</th>${hdr}</tr>`;
+  for (const it of p.indicadores) {
+    const base = it.values[ai];
+    h += `<tr><td class="lab">${esc(it.label)}<small>${esc(it.sheet)}!${it.cell}</small></td>`;
+    it.values.forEach((v, i) => {
+      let delta = '';
+      if (i !== ai && typeof v === 'number' && typeof base === 'number' && base !== 0 && Math.abs(v / base - 1) > 1e-9) delta = `<small>${(v / base - 1 > 0 ? '+' : '')}${PCT.format(v / base - 1)}</small>`;
+      h += `<td class="hot${i === ai ? ' act' : ''}" data-go="${esc(it.sheet)}|${it.cell}">${it.stale[i] ? '⟳ ' : ''}${fmtInd(v, it.fmt)}${delta}</td>`;
+    });
+    h += '</tr>';
+  }
+  h += '</table></div></div>';
+  // hallazgos
+  h += `<div class="card span5"><h2>Hallazgos <span class="sub">detectados al comparar</span></h2>`;
+  if (!p.hallazgos.length) h += '<div class="empty">Sin hallazgos.</div>';
+  for (const f of p.hallazgos) {
+    h += `<div class="find ${f.nivel}"><div class="tt">${esc(f.titulo)}</div><div class="dd">${esc(f.detalle)}</div>`;
+    if (f.accion || f.estado) {
+      h += '<div class="aa">';
+      if (f.accion && f.accion.tipo === 'realinear') h += `<button class="mini" data-fix="${f.accion.code}|${f.accion.ref}">${esc(f.accion.texto)}</button>`;
+      if (f.accion && f.accion.tipo === 'ir') h += `<button class="mini" data-go="${esc(f.accion.sheet)}|${f.accion.addr}">${esc(f.accion.texto)}</button>`;
+      if (f.estado) h += `<span class="est">${esc(f.estado)}</span>`;
+      h += '</div>';
+    }
+    h += '</div>';
+  }
+  h += '</div>';
+  // tarifas
+  h += `<div class="card span12"><h2>${esc(p.tarifas.title)} <span class="sub">color = más caro (rojo) / más barato (verde) que ${S.active}</span></h2><div class="scroll"><table class="t"><tr><th>ID</th><th style="text-align:left">Perfil / concepto</th>${hdr}</tr>`;
+  for (const r of p.tarifas.rows) {
+    const base = r.values[ai];
+    h += `<tr><td>${esc(r.id ?? '')}</td><td class="lab">${esc(r.label)}</td>`;
+    r.values.forEach((v, i) => {
+      let style = '', delta = '';
+      if (i !== ai && typeof v === 'number' && typeof base === 'number' && base) {
+        const d = v / base - 1;
+        if (Math.abs(d) > 1e-6) {
+          const a = Math.min(0.55, Math.abs(d) * 2.2 + 0.08);
+          style = `background:${d > 0 ? `rgba(220,38,38,${a})` : `rgba(22,163,74,${a})`}`;
+          delta = `<small>${d > 0 ? '+' : ''}${PCT.format(d)}</small>`;
+        }
+      }
+      h += `<td class="hot${i === ai ? ' act' : ''}" style="${style}" data-go="${esc(p.tarifas.sheet)}|${p.tarifas.col}${r.row}">${r.stale[i] ? '⟳ ' : ''}${fmtInd(v)}${delta}</td>`;
+    });
+    h += '</tr>';
+  }
+  h += '</table></div></div>';
+  // dónde difieren
+  const hs = p.hojas.filter(s => s.n_diff || s.n_edit).sort((a, b) => b.n_diff - a.n_diff);
+  const mx = Math.max(1, ...hs.map(s => s.n_diff));
+  h += `<div class="card span6"><h2>Dónde difieren los MdC <span class="sub">celdas distintas por hoja · verde = editadas · clic = abrir solo diferencias</span></h2><div class="bars">`;
+  if (!hs.length) h += '<div class="empty">Todos los MdC son idénticos.</div>';
+  for (const s of hs) h += `<div class="b" data-sheet="${esc(s.sheet)}"><span class="lab2">${esc(s.sheet)}${s.present.length < S.codes.length ? ` <small style="color:#6366f1">(${s.present.join(', ')})</small>` : ''}</span>
+    <div class="track"><div class="fill" style="width:${100 * s.n_diff / mx}%"></div><div class="fill e" style="width:${Math.min(100, 100 * s.n_edit / mx)}%"></div></div>
+    <span class="num">${NF0.format(s.n_diff)}${s.n_edit ? ` · ✎${s.n_edit}` : ''}</span></div>`;
+  h += '</div></div>';
+  // matriz
+  const mmax = Math.max(1, ...p.matriz.flat());
+  h += `<div class="card span6"><h2>Matriz de similitud <span class="sub">n° de celdas con contenido distinto entre cada par (originales)</span></h2><table class="t mx"><tr><th></th>${hdr}</tr>`;
+  p.matriz.forEach((row, i) => {
+    h += `<tr><td><b style="color:${color(S.codes[i])}">${S.codes[i]}</b></td>`;
+    row.forEach((v, j) => { const a = i === j ? 0 : 0.08 + 0.6 * v / mmax; h += `<td style="background:rgba(245,158,11,${a})">${i === j ? '—' : NF0.format(v)}</td>`; });
+    h += '</tr>';
+  });
+  h += '</table><p class="hint">Excluye diferencias de formato. El nº de vínculo externo ([22]/[23]) y «=1975.24» vs 1975.24 no cuentan como diferencia.</p></div>';
+  // versiones + registro
+  const reg = await api('/api/registro');
+  h += `<div class="card span12" id="registro"><h2>Registro de cambios y versiones <span class="sub">${reg.total} cambios · los originales no se tocan; cada versión es una copia en workspace/salida</span>
+    <a href="/api/registro.csv" style="margin-left:auto;font-size:12px">Exportar CSV</a></h2>`;
+  if (p.versiones.length) {
+    h += '<div style="margin-bottom:10px;font-size:12px">' + p.versiones.slice().reverse().map(v => `<div>💾 <b>${v.id}</b> · ${v.entries.length} cambios · ${v.recalc ? '✅ recalculado ' + (v.recalc_ts || '') : 'sin recalcular'} · <code>${esc(v.dir)}</code></div>`).join('') + '</div>';
+  }
+  if (!reg.entradas.length) h += '<div class="empty">Aún no hay cambios. Edite celdas en la vista Hojas.</div>';
+  else {
+    h += '<div class="scroll"><table class="t reg"><tr><th>Fecha</th><th style="text-align:left">Descripción</th><th style="text-align:left">Celdas</th><th style="text-align:left">MdC</th><th></th></tr>';
+    for (const e of reg.entradas) {
+      const codes = [...new Set(e.cells.map(c => c.code))];
+      const cells = [...new Set(e.cells.map(c => `${c.sheet}!${c.addr}`))];
+      const ex = e.cells[0];
+      h += `<tr><td>${esc(e.ts.replace('T', ' '))}</td><td class="lab">${esc(e.label || '')}<small>${esc(String(ex.before ?? '∅'))} → ${esc(String(ex.after ?? '∅'))}</small></td>
+        <td class="lab" style="text-align:left">${cells.length > 3 ? `${esc(cells[0])} … (${cells.length})` : cells.map(c => `<a href="#" data-go="${esc(c.replace('!', '|'))}">${esc(c)}</a>`).join(', ')}</td>
+        <td style="text-align:left">${codes.map(c => `<span class="pill" style="background:${color(c)}">${c}</span>`).join('')}</td>
+        <td><button class="mini" data-rev="${e.id}" title="Deshacer este cambio">Deshacer</button></td></tr>`;
+    }
+    h += '</table></div>';
+  }
+  h += '</div></div>';
+  box.innerHTML = h;
+  // eventos
+  box.querySelectorAll('.mc').forEach(x => x.onclick = () => setActive(x.dataset.code));
+  box.querySelectorAll('[data-go]').forEach(x => x.onclick = ev => { ev.preventDefault(); const [s, a] = x.dataset.go.split('|'); openAt(s, a); });
+  box.querySelectorAll('.b[data-sheet]').forEach(x => x.onclick = async () => {
+    setView('hoja'); S.diffOnly = true; $('#optDiff').checked = true; await openSheet(x.dataset.sheet);
+    if (S.diffCells.length) goTo(S.diffCells[0]);
+  });
+  box.querySelectorAll('[data-rev]').forEach(x => x.onclick = async () => {
+    await api(`/api/registro/${x.dataset.rev}/revertir`, { method: 'POST' }); toast('Cambio deshecho'); await refreshAll();
+  });
+  box.querySelectorAll('[data-fix]').forEach(x => x.onclick = async () => {
+    const [code, ref] = x.dataset.fix.split('|');
+    if (!confirm(`Se registrarán cambios en Dimensionamiento de ${code} para moverlo al layout estándar (etiquetas M:P tomadas de ${ref}). Podrá deshacerlos desde el registro. ¿Continuar?`)) return;
+    const r = await api('/api/corregir/realinear', { method: 'POST', body: JSON.stringify({ code, ref }) });
+    toast(`Registradas ${r.entrada ? r.entrada.cells.length : 0} celdas para ${code}`); await refreshAll();
+  });
+}
+async function openAt(sheet, addr) {
+  setView('hoja');
+  if (S.sheet !== sheet) await openSheet(sheet);
+  goTo(addr);
+}
+
+/* ---------------------------------------------------------------- inicio */
+boot().catch(e => { $('#loadMsg').textContent = 'Error: ' + e.message; });

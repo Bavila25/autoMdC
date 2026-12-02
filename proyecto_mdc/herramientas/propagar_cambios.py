@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""
+propagar_cambios.py · Paso 2 del flujo del usuario: "abro el Independiente y voy MdC x MdC
+actualizándolos en base al Independiente". Si se edita un MdC, los otros se ven afectados.
+
+Idea: se guarda una LÍNEA BASE del MdC origen (por defecto el Independiente). Cuando el origen
+cambia, se compara contra su línea base y cada cambio se replica en los demás MdC SOLO en las
+celdas que estaban iguales al origen antes del cambio (estaban "en sincronía"). Las celdas que
+ya eran distintas (propias del escenario, p. ej. FTE de un LS fuera de alcance) no se tocan y
+se informan como conflicto para revisión manual.
+
+Uso:
+  1) Fijar línea base (con los 6 MdC alineados, p. ej. al cerrar una versión):
+       python propagar_cambios.py base --mdc-dir CARPETA [--origen IND]
+  2) Editar el origen en Excel y guardar. Luego ver qué se propagaría (no escribe nada):
+       python propagar_cambios.py revisar --mdc-dir CARPETA [--hojas "Costos Relacionados,ITO Palancas"]
+  3) Aplicar en COPIAS (los originales no se tocan):
+       python propagar_cambios.py aplicar --mdc-dir CARPETA --salida-dir CARPETA_NUEVA [--hojas ...]
+     Abrir cada copia en Excel, dejar que recalcule y guardar (los valores en caché se regeneran
+     al abrir: fullCalcOnLoad). Recién entonces correr generar_anexo7.py.
+  4) Volver a fijar la línea base con los archivos ya aceptados.
+
+Notas:
+  - Edición quirúrgica del XML (xlsx_io.write_package): no se pierden gráficos, comentarios ni
+    vínculos. Nunca openpyxl.save().
+  - Los vínculos externos se comparan por NOMBRE de archivo (el índice [n] cambia entre libros) y
+    se reescriben con el índice que corresponda en cada destino; si el destino no tiene ese
+    vínculo, la celda queda como conflicto.
+  - Hojas del Anexo dentro del MdC (01_..08_) y hojas de trabajo (Hoja1..3) no se propagan.
+  - Integración: las filas de Dimensionamiento con corrimiento conocido no se propagan nunca
+    (fuera de alcance por decisión del equipo); se listan para revisión manual.
+"""
+import argparse
+import collections
+import datetime
+import glob
+import os
+import pickle
+import re
+import sys
+import warnings
+
+import openpyxl
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+warnings.filterwarnings('ignore')
+AQUI = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(AQUI, 'mdc_studio', 'app'))
+sys.path.insert(0, AQUI)
+from xlsx_io import write_package  # noqa: E402
+from revisar_libro import MDC, buscar, vinculos, nombre_archivo, T123_CORRIDAS  # noqa: E402
+
+HOJAS_ANEXO = re.compile(r'^0\d_')
+HOJAS_TRABAJO = {'Hoja1', 'Hoja2', 'Hoja3'}
+
+
+def leer(path):
+    """(normalizado, crudo): normalizado usa [archivo] en vez de [n]; crudo sirve para expandir fórmulas compartidas."""
+    vmap = vinculos(path)
+    wb = openpyxl.load_workbook(path, read_only=True)
+    norm, crudo = {}, {}
+    for ws in wb:
+        if HOJAS_ANEXO.match(ws.title) or ws.title in HOJAS_TRABAJO:
+            continue
+        n, c = {}, {}
+        for i, fila in enumerate(ws.iter_rows(values_only=True), 1):
+            for j, v in enumerate(fila, 1):
+                if v is None:
+                    continue
+                v = getattr(v, 'text', v)
+                a = f'{get_column_letter(j)}{i}'
+                if isinstance(v, str) and v.startswith('='):
+                    c[a] = v
+                    v = re.sub(r'\[(\d+)\]', lambda m: '[' + nombre_archivo(vmap.get(int(m.group(1)), '?')) + ']', v)
+                if isinstance(v, (datetime.datetime, datetime.date)):
+                    v = v.isoformat()
+                if isinstance(v, float) and v.is_integer():
+                    v = int(v)
+                n[a] = v
+        norm[ws.title], crudo[ws.title] = n, c
+    wb.close()
+    return norm, crudo, vmap
+
+
+def igual(a, b):
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+        return abs(a - b) <= 1e-12 * max(1, abs(a))
+    return a == b
+
+
+def a_destino(valor, vmap_dest):
+    """Reemplaza [archivo] por el índice [n] del destino. None si el destino no tiene ese vínculo."""
+    if not (isinstance(valor, str) and valor.startswith('=') and '[' in valor):
+        return valor
+    inv = {nombre_archivo(t): n for n, t in vmap_dest.items()}
+    falta = []
+
+    def rep(m):
+        nom = m.group(1)
+        if nom in inv:
+            return f'[{inv[nom]}]'
+        falta.append(nom)
+        return m.group(0)
+    out = re.sub(r'\[([^\]]+\.xl[^\]]*)\]', rep, valor)
+    return None if falta else out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('accion', choices=['base', 'revisar', 'aplicar'])
+    ap.add_argument('--mdc-dir', required=True)
+    ap.add_argument('--origen', default='IND', choices=list(MDC))
+    ap.add_argument('--base-dir', help='carpeta de líneas base (default: <mdc-dir>/.linea_base)')
+    ap.add_argument('--base-desde', help='(solo "base") archivo a usar como línea base del origen, '
+                                         'p. ej. la versión anterior del Independiente')
+    ap.add_argument('--hojas', help='solo estas hojas (separadas por coma)')
+    ap.add_argument('--excluir-hojas', help='hojas a no propagar (separadas por coma)')
+    ap.add_argument('--destinos', help='solo estos MdC (p. ej. "BLQ,B12")')
+    ap.add_argument('--salida-dir', help='(aplicar) carpeta donde escribir las copias')
+    ap.add_argument('--reporte', help='xlsx con el detalle (default: propagacion_<origen>.xlsx)')
+    a = ap.parse_args()
+
+    files = buscar(a.mdc_dir)
+    base_dir = a.base_dir or os.path.join(a.mdc_dir, '.linea_base')
+    base_pkl = os.path.join(base_dir, f'base_{a.origen}.pkl')
+
+    if a.accion == 'base':
+        os.makedirs(base_dir, exist_ok=True)
+        src = a.base_desde or files[a.origen]
+        print(f'Línea base de {a.origen} desde {os.path.basename(src)} …', flush=True)
+        norm, _c, _v = leer(src)
+        pickle.dump({'archivo': os.path.basename(src), 'fecha': datetime.datetime.now().isoformat(),
+                     'celdas': norm}, open(base_pkl, 'wb'))
+        print(f'Guardada: {base_pkl} ({sum(len(x) for x in norm.values())} celdas)')
+        return
+
+    if not os.path.exists(base_pkl):
+        sys.exit(f'[ERROR] No hay línea base para {a.origen}. Corre primero: base')
+    base = pickle.load(open(base_pkl, 'rb'))
+    print(f'Línea base de {a.origen}: {base["archivo"]} ({base["fecha"][:16]})')
+    print(f'Leyendo origen actual {os.path.basename(files[a.origen])} …', flush=True)
+    nuevo, _c, _v = leer(files[a.origen])
+    B = base['celdas']
+
+    solo = set(x.strip() for x in a.hojas.split(',')) if a.hojas else None
+    excl = set(x.strip() for x in a.excluir_hojas.split(',')) if a.excluir_hojas else set()
+    cambios = {}
+    for h in set(B) | set(nuevo):
+        if (solo and h not in solo) or h in excl:
+            continue
+        if h not in B or h not in nuevo:
+            print(f'  aviso: hoja "{h}" {"nueva" if h not in B else "eliminada"} en el origen; no se propaga')
+            continue
+        for cel in set(B[h]) | set(nuevo[h]):
+            antes, ahora = B[h].get(cel), nuevo[h].get(cel)
+            if not igual(antes, ahora):
+                cambios[(h, cel)] = (antes, ahora)
+    print(f'Cambios en el origen desde la línea base: {len(cambios)} celdas')
+    for h, n in collections.Counter(h for h, _ in cambios).most_common():
+        print(f'   {h:28} {n}')
+    if not cambios:
+        return
+
+    destinos = [d for d in MDC if d != a.origen and (not a.destinos or d in a.destinos.split(','))]
+    filas_rep, edits_por = [], {}
+    for d in destinos:
+        print(f'Leyendo {d} …', flush=True)
+        dn, dc, dv = leer(files[d])
+        ed = collections.defaultdict(dict)
+        cnt = collections.Counter()
+        for (h, cel), (antes, ahora) in sorted(cambios.items()):
+            actual = dn.get(h, {}).get(cel)
+            fila = int(re.sub(r'\D', '', cel))
+            if d == 'T123' and h == 'Dimensionamiento' and fila in T123_CORRIDAS:
+                estado = 'fila corrida T123 (manual)'
+            elif igual(actual, ahora):
+                estado = 'ya estaba igual'
+            elif igual(actual, antes):
+                val = a_destino(ahora, dv)
+                if val is None and ahora is not None:
+                    estado = 'conflicto: falta vínculo en destino'
+                else:
+                    estado = 'se propaga'
+                    ed[h][cel] = val
+            else:
+                estado = 'conflicto: valor propio del escenario'
+            cnt[estado] += 1
+            filas_rep.append([d, h, cel, estado, str(antes)[:150], str(ahora)[:150], str(actual)[:150]])
+        edits_por[d] = (dict(ed), dc)
+        print(f'   {d}: ' + ', '.join(f'{k} {v}' for k, v in cnt.most_common()))
+
+    rep = a.reporte or f'propagacion_{a.origen}.xlsx'
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'Propagación'
+    ws.append(['Destino', 'Hoja', 'Celda', 'Estado', f'{a.origen} antes (línea base)', f'{a.origen} ahora', 'Destino actual'])
+    for x in filas_rep:
+        ws.append(x)
+    for c in ws[1]:
+        c.font = Font(name='Arial', bold=True, color='FFFFFF'); c.fill = PatternFill('solid', fgColor='1F4E78')
+    for col, w in zip('ABCDEFG', [8, 24, 8, 34, 50, 50, 50]):
+        ws.column_dimensions[col].width = w
+    ws.freeze_panes = 'A2'; ws.auto_filter.ref = ws.dimensions
+    wb.save(rep)
+    print(f'Reporte: {rep}')
+
+    if a.accion == 'aplicar':
+        if not a.salida_dir:
+            sys.exit('[ERROR] aplicar requiere --salida-dir (los originales no se modifican)')
+        os.makedirs(a.salida_dir, exist_ok=True)
+        if os.path.abspath(a.salida_dir) == os.path.abspath(a.mdc_dir):
+            sys.exit('[ERROR] --salida-dir no puede ser la carpeta de los originales')
+        for d, (ed, dc) in edits_por.items():
+            if not ed:
+                continue
+            dst = os.path.join(a.salida_dir, os.path.basename(files[d]))
+            write_package(files[d], dst, ed, {h: dc.get(h, {}) for h in ed})
+            print(f'  escrito {d}: {sum(len(x) for x in ed.values())} celdas -> {dst}')
+        print('Abre cada copia en Excel, deja que recalcule y guarda antes de generar el Anexo.')
+
+
+if __name__ == '__main__':
+    main()

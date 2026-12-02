@@ -1,0 +1,115 @@
+# MdC Studio · editor multi-MdC (BBVA Perú 2027-2031)
+
+Una sola interfaz tipo Excel para trabajar los 7 MdC a la vez. Cada celda conoce su valor en todos los MdC.
+Edita una vez y elige a qué MdC se aplica. Los cambios quedan en un registro y, al guardar, se escriben dentro de cada xlsx.
+
+## 1. Instalar (una vez)
+
+Requisitos: **Python 3.10+**. LibreOffice es opcional; solo se usa para el botón *Recalcular*.
+
+```
+cd mdc_studio
+python -m pip install -r requirements.txt
+```
+
+## 2. Preparar el espacio de trabajo
+
+Copie los MdC (.xlsx) en `workspace/originales/`. La app reconoce cada escenario por el nombre del archivo:
+
+| Archivo contiene     | Código | Escenario                         |
+|----------------------|--------|-----------------------------------|
+| `Independiente_1`    | IND_1  | Independiente (horas 1.975,24)    |
+| `Independiente`      | IND    | Independiente (horas 1.915/2.232) |
+| `Bloques`            | BLQ    | Bloques M01·M02·M03               |
+| `EndUserCanales`     | B12    | End User + Canales                |
+| `EnduserInfra`       | B13    | End User + Infra                  |
+| `CanalesInfra`       | B23    | Canales + Infra                   |
+| `Integra`            | T123   | Integral                          |
+
+Para cambiar códigos, nombres o colores, edite `workspace/mdcs.json` y reinicie la app.
+Los archivos que no son MdC (por ejemplo, la plantilla del Anexo 7) se ignoran.
+
+## 3. Abrir
+
+- **Windows:** doble clic en `iniciar.bat`.
+- **Mac/Linux:** `./iniciar.sh`.
+- También con `python iniciar.py`.
+
+Se abre el navegador en http://127.0.0.1:8765. La primera vez lee todas las hojas de los 7 xlsx (1-2 minutos). Las siguientes veces usa el caché (`workspace/.cache`).
+
+## 4. Cómo se trabaja
+
+**Barra de MdC**
+- **Ver**: elige qué MdC se muestra en la grilla. Contra ese MdC se calculan las Δ del panel.
+- **Editar en**: los MdC que reciben las ediciones de la barra ƒx, del pegado y de Supr. Botones *Todos* y *Solo el que veo*.
+
+**Grilla**
+- Las pestañas son las mismas hojas del MdC. El número ámbar es la cantidad de celdas que difieren entre MdC; ✎ marca las celdas editadas.
+- Colores de celda:
+  - Ámbar: la celda difiere entre MdC. Al pasar el mouse se ven los valores de cada MdC.
+  - Verde: celda editada.
+  - Texto azul: constante (input). Texto negro: fórmula.
+  - ⟳: fórmula editada que aún no se recalcula.
+- *Solo filas con diferencias* filtra la hoja. ◀ ▶ (o F8 / Shift+F8) saltan de una diferencia a la siguiente.
+- Teclado como en Excel:
+  - Flechas, Enter, Tab, F2 y Supr.
+  - Ctrl+C / Ctrl+V: pega bloques copiados desde Excel en todos los MdC del ámbito.
+  - Ctrl+` muestra las fórmulas.
+
+**Inspector (derecha)**
+- Muestra la celda en cada MdC, agrupada por variante. Por ejemplo: «IND_1, IND, B23 = 0,2 · BLQ, B12 = 0».
+- Enter en una fila edita **solo** ese MdC.
+- ⇉ copia ese contenido a todos los MdC del ámbito.
+- ↺ restaura el original de ese MdC.
+
+**Fórmulas**: se escriben como las guarda Excel internamente, en inglés y con coma: `=SUM(A1:A3)`, `=IF(A1>0,1,0)`.
+Los números se pueden escribir `0,15`, `15%` o `1.234,5`.
+
+## 5. Panel de observabilidad
+
+- **Indicadores clave** por MdC, con Δ% contra el MdC que estás viendo: margen, precio total, por año y mensual, precio/FTE, precios por vertical, FTE y supuestos de horas.
+  Se configuran en `workspace/indicadores.json` con hoja, celda, etiqueta y formato.
+- **Tarifas Fee A1 por perfil** (hoja 02_Servicios) en un mapa de calor: más caro (rojo) o más barato (verde).
+- **Hallazgos** automáticos. Por ejemplo, el desplazamiento de columnas del Integral, que tiene botón para corregirlo, y los supuestos de horas distintos.
+- **Dónde difieren** los MdC (por hoja) y **matriz de similitud** entre cada par.
+- **Registro de cambios**: quién, qué celda, antes y después, y en qué MdC. Cada cambio se puede deshacer y el registro se exporta a CSV.
+
+## 6. Simulador (margen y parámetros)
+
+Pestaña **Simulador**: el operador cambia el margen y ve al instante cómo queda cada MdC, sin recalcular.
+
+- **Margen global** (campo, ±0,5 o barra) o **por línea de servicio** (LS1..LS10).
+  - La simulación es **exacta**: el precio de cada LS es `coste / (1 − margen − impuestos)`, así que todo se multiplica por `(1 − m₀ − t)/(1 − m₁ − t)`.
+  - Se verificó contra el MdC *Independiente_Mg25* y con recálculos reales: desviación ≤ 1e-12.
+- **Qué muestra:**
+  - **Resultado**: precio total actual → simulado por escenario, con el Integral destacado.
+  - **Resumen integrado por LS**: la misma tabla que la hoja «Resumen» del MdC (cada escenario cotiza solo sus LS), con totales en SOL y EUR.
+  - **Anexo 7 por modalidad**: Integral, Servicios, Bloques, B12, B13 y B23. Muestra Fee A1…A5 simulados y los deflactores de A2…A5, que no cambian con el margen.
+  - **Precio por año y variación %** por LS (INCOMES DETAIL).
+  - **Tasa por LS** por MdC: precio hora, jornada, mes/FTE y mensual.
+- **Registrar en MdC del ámbito**: escribe la convención del MdC Mg25.
+  - `DASHBOARD!D6` = margen y `C9 = =D6`.
+  - `C10:C18 = =$C$9`, o `=$D$6` si LS1 tiene margen propio.
+  - Las LS con margen propio quedan con su valor.
+- **Parámetros que cambiaron entre versiones del Independiente**: horas para la tasa, horas del MdC, Security año 5 (horas extra y movilidad) y tipo de cambio.
+  - Se registran con un solo valor para todos los MdC del ámbito.
+  - Las horas para la tasa re-enlazan a `$AE$15` las ~221 celdas que tenían el valor fijo.
+  - Requieren *Guardar versión* + *Recalcular*.
+  - Se agregan otros en `workspace/parametros.json`.
+
+## 7. Guardar y recalcular
+
+- **Guardar versión** escribe una copia de **cada** MdC en `workspace/salida/AAAAMMDD_hhmmss/` con los cambios del registro, más `registro_cambios.csv`.
+  - Los originales nunca se modifican.
+  - Se edita directamente el XML de la hoja, así que se conservan gráficos, comentarios, vínculos externos, tablas dinámicas y formatos.
+  - Al abrir en Excel, el libro se recalcula completo.
+- **Recalcular** (requiere LibreOffice) recalcula la última versión guardada y actualiza los valores de la app. Así se ve el efecto en precios sin salir de la app (≈2 min por MdC, 3 en paralelo, corre en segundo plano). Se verificó que LibreOffice reproduce exactamente los precios de Excel en estos MdC.
+
+## 8. Notas del modelo
+
+- El **margen** que usan los precios es `DASHBOARD!C9:C18` (una celda por LS: LS1 = C9 … LS10 = C18).
+  - En los MdC originales, `DASHBOARD!D6` («Insert Margin here») no alimenta los precios.
+  - El MdC Mg25 lo conectó (`C9 = =D6`), y el simulador usa esa misma convención.
+- Las celdas con fórmula matricial ({=...}) no se pueden editar desde la app; edítelas en Excel.
+- Si cambia un xlsx de `originales`, reinicie la app: se reindexa solo ese archivo.
+  El registro de cambios se mantiene y se aplica por dirección de celda, así que revíselo si cambió la estructura del archivo.
