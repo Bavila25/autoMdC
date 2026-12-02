@@ -52,6 +52,10 @@ function fmtInd(v, kind) {
 }
 function color(code) { return (S.mdcs.find(m => m.code === code) || {}).color || '#888'; }
 const idxOf = code => S.codes.indexOf(code);
+/* Nombre corto del servicio de cada MdC (el código interno no cambia: lo usan las herramientas y el registro). */
+const ALIAS = { IND: 'Indep', BLQ: 'Bloques', B12: 'EU+Can', B13: 'EU+Inf', B23: 'Can+Inf', T123: 'Integral', IND_1: 'Indep 1.0' };
+const AL = c => ALIAS[c] || c;
+const ALS = cs => [...cs].map(AL).join(', ');
 
 /* ---------------------------------------------------------------- estado general */
 async function loadEstado() {
@@ -117,18 +121,18 @@ function renderChips() {
   for (const m of S.mdcs) {
     const on = m.code === S.active;
     const c = el('span', { className: 'chip' + (on ? ' on' : ''), title: `${m.name}\n${m.file}` },
-      `<span class="dot" style="background:${on ? '#fff' : m.color}"></span>${esc(m.code)}`);
+      `<span class="dot" style="background:${on ? '#fff' : m.color}"></span>${esc(AL(m.code))}`);
     if (on) c.style.background = m.color, c.style.borderColor = m.color;
     c.onclick = () => setActive(m.code);
     ver.appendChild(c);
     const s = S.scope.has(m.code);
     const k = el('span', { className: 'chip scope' + (s ? ' on' : ''), title: 'Incluir/excluir de las ediciones' },
-      `<span class="box" style="${s ? `background:${m.color};border-color:${m.color}` : ''}">${s ? '✓' : ''}</span>${esc(m.code)}`);
+      `<span class="box" style="${s ? `background:${m.color};border-color:${m.color}` : ''}">${s ? '✓' : ''}</span>${esc(AL(m.code))}`);
     k.onclick = () => { s ? S.scope.delete(m.code) : S.scope.add(m.code); renderChips(); };
     sc.appendChild(k);
   }
   const n = S.scope.size;
-  $('#scopeHint').innerHTML = n === S.codes.length ? 'Aplica a <b>todos</b>' : n === 0 ? '<b style="color:#b91c1c">Sin MdC para editar</b>' : `Aplica a <b>${[...S.scope].join(', ')}</b>`;
+  $('#scopeHint').innerHTML = n === S.codes.length ? 'Aplica a <b>todos</b>' : n === 0 ? '<b style="color:#b91c1c">Sin MdC para editar</b>' : `Aplica a <b>${ALS(S.scope)}</b>`;
 }
 function setActive(code) {
   S.active = code; renderChips();
@@ -347,7 +351,7 @@ function renderInspector(d) {
     h += '<div class="groups">';
     for (const g of d.groups) {
       const p = d.per.find(x => x.code === g[0]);
-      h += `<div class="g"><div class="who">${g.map(c => `<span class="tag" style="background:${color(c)}">${c}</span>`).join('')}</div>
+      h += `<div class="g"><div class="who">${g.map(c => `<span class="tag" style="background:${color(c)}">${AL(c)}</span>`).join('')}</div>
         <code>${esc(p.content ?? '(vacía)')}</code>${p.content != null && String(p.content).startsWith('=') ? `<div class="val">= ${esc(fmt(p.value))}</div>` : ''}</div>`;
     }
     h += '</div>';
@@ -356,13 +360,13 @@ function renderInspector(d) {
   for (const p of d.per) {
     const badges = (p.edited ? '<span class="badge ed">editada</span>' : '') + (p.stale ? '<span class="badge st" title="Valor sin recalcular: guarde una versión y recalcule">⟳</span>' : '');
     h += `<tr class="${p.edited ? 'edited' : ''}${p.present ? '' : ' absent'}" data-code="${p.code}">
-      <td class="code"><i style="background:${p.color}"></i>${p.code}${badges}</td>
+      <td class="code"><i style="background:${p.color}"></i>${esc(AL(p.code))}${badges}</td>
       <td class="v" title="${esc(fmt(p.value))}">${esc(fmt(p.value))}</td>
-      <td><input value="${esc(p.content ?? '')}" ${p.array || !p.present ? 'disabled' : ''} title="${p.array ? 'Fórmula matricial: editar en Excel' : 'Enter: aplicar solo a ' + p.code}"></td>
-      <td class="acts"><button data-act="all" title="Copiar este contenido a todos los MdC del ámbito">⇉</button>${p.edited ? `<button data-act="orig" title="Restaurar el original de ${p.code}">↺</button>` : ''}</td></tr>`;
+      <td><input value="${esc(p.content ?? '')}" ${p.array || !p.present ? 'disabled' : ''} title="${p.array ? 'Fórmula matricial: editar en Excel' : 'Enter: aplicar solo a ' + AL(p.code)}"></td>
+      <td class="acts"><button data-act="all" title="Copiar este contenido a todos los MdC del ámbito">⇉</button>${p.edited ? `<button data-act="orig" title="Restaurar el original de ${AL(p.code)}">↺</button>` : ''}</td></tr>`;
   }
   h += '</table>';
-  h += `<div class="insp-foot"><button id="igualar" class="mini">Igualar ámbito al que veo (${S.active})</button></div>
+  h += `<div class="insp-foot"><button id="igualar" class="mini">Igualar ámbito al que veo (${AL(S.active)})</button></div>
     <p class="hint">Enter en una fila edita solo ese MdC. La barra ƒx aplica a los MdC marcados en «Editar en».</p>`;
   box.innerHTML = h;
   box.querySelectorAll('tr[data-code]').forEach(tr => {
@@ -391,7 +395,7 @@ async function commit(cambios, label = '') {
     const r = await api('/api/editar', { method: 'POST', body: JSON.stringify({ sheet: S.sheet, label, cambios }) });
     if (!r.entrada) { toast('Sin cambios (el contenido ya era ese).'); return; }
     const n = r.entrada.cells.length;
-    toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${[...new Set(r.entrada.cells.map(c => c.code))].join(', ')}`);
+    toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${ALS(new Set(r.entrada.cells.map(c => c.code)))}`);
     await afterEdit();
     if (r.sincronia && r.sincronia.length) mostrarSincronia(S.sheet, r.sincronia);
   } catch (e) { toast(e.message, true); }
@@ -552,7 +556,7 @@ async function renderPanel() {
   box.innerHTML = '<div class="empty">Cargando panel…</div>';
   const p = await api('/api/panel');
   const ai = idxOf(S.active);
-  const hdr = S.codes.map(c => `<th class="${c === S.active ? 'act' : ''}"><span class="sw" style="background:${color(c)}"></span>${c}</th>`).join('');
+  const hdr = S.codes.map(c => `<th class="${c === S.active ? 'act' : ''}"><span class="sw" style="background:${color(c)}"></span>${AL(c)}</th>`).join('');
   let h = '<div class="pgrid">';
   // tarjetas de MdC
   h += `<div class="card span12"><h2>MdC en el espacio de trabajo <span class="sub">clic = comparar contra ese MdC · celdas distintas = diferencias de contenido vs el MdC seleccionado</span></h2><div class="mcards">`;
@@ -561,15 +565,15 @@ async function renderPanel() {
     const vr = p.versiones.length ? p.versiones[p.versiones.length - 1] : null;
     const estado = vr && vr.recalc && vr.recalc[m.code] ? `recalculado ${vr.id}` : vr ? `guardado ${vr.id}` : 'original';
     h += `<div class="mc${m.code === S.active ? ' on' : ''}" data-code="${m.code}" style="border-top-color:${m.color}">
-      <div class="t" style="color:${m.color}">${m.code}</div><div class="nm">${esc(m.name)}</div>
-      <div class="kv"><span>Celdas distintas vs ${S.active}</span><span>${m.code === S.active ? '—' : NF0.format(p.matriz[ai][i])}</span></div>
+      <div class="t" style="color:${m.color}">${esc(AL(m.code))}</div><div class="nm">${esc(m.name)}</div>
+      <div class="kv"><span>Celdas distintas vs ${AL(S.active)}</span><span>${m.code === S.active ? '—' : NF0.format(p.matriz[ai][i])}</span></div>
       <div class="kv"><span>Celdas editadas</span><span>${pend.celdas}${pend.sin_guardar ? ` <small style="color:#b45309">(${pend.sin_guardar} sin guardar)</small>` : ''}</span></div>
       <div class="kv"><span>Valores</span><span>${estado}</span></div>
       <div class="file">${esc(m.file)}</div></div>`;
   }
   h += '</div></div>';
   // indicadores
-  h += `<div class="card span7"><h2>Indicadores clave <span class="sub">Δ vs ${S.active} · ⟳ = sin recalcular · clic = ir a la celda</span></h2><div class="scroll"><table class="t"><tr><th>Indicador</th>${hdr}</tr>`;
+  h += `<div class="card span7"><h2>Indicadores clave <span class="sub">Δ vs ${AL(S.active)} · ⟳ = sin recalcular · clic = ir a la celda</span></h2><div class="scroll"><table class="t"><tr><th>Indicador</th>${hdr}</tr>`;
   for (const it of p.indicadores) {
     const base = it.values[ai];
     h += `<tr><td class="lab">${esc(it.label)}<small>${esc(it.sheet)}!${it.cell}</small></td>`;
@@ -597,7 +601,7 @@ async function renderPanel() {
   }
   h += '</div>';
   // tarifas
-  h += `<div class="card span12"><h2>${esc(p.tarifas.title)} <span class="sub">color = más caro (rojo) / más barato (verde) que ${S.active}</span></h2><div class="scroll"><table class="t"><tr><th>ID</th><th style="text-align:left">Perfil / concepto</th>${hdr}</tr>`;
+  h += `<div class="card span12"><h2>${esc(p.tarifas.title)} <span class="sub">color = más caro (rojo) / más barato (verde) que ${AL(S.active)}</span></h2><div class="scroll"><table class="t"><tr><th>ID</th><th style="text-align:left">Perfil / concepto</th>${hdr}</tr>`;
   for (const r of p.tarifas.rows) {
     const base = r.values[ai];
     h += `<tr><td>${esc(r.id ?? '')}</td><td class="lab">${esc(r.label)}</td>`;
@@ -629,7 +633,7 @@ async function renderPanel() {
   const mmax = Math.max(1, ...p.matriz.flat());
   h += `<div class="card span6"><h2>Matriz de similitud <span class="sub">n° de celdas con contenido distinto entre cada par (originales)</span></h2><table class="t mx"><tr><th></th>${hdr}</tr>`;
   p.matriz.forEach((row, i) => {
-    h += `<tr><td><b style="color:${color(S.codes[i])}">${S.codes[i]}</b></td>`;
+    h += `<tr><td><b style="color:${color(S.codes[i])}">${AL(S.codes[i])}</b></td>`;
     row.forEach((v, j) => { const a = i === j ? 0 : 0.08 + 0.6 * v / mmax; h += `<td style="background:rgba(245,158,11,${a})">${i === j ? '—' : NF0.format(v)}</td>`; });
     h += '</tr>';
   });
@@ -650,7 +654,7 @@ async function renderPanel() {
       const ex = e.cells[0];
       h += `<tr><td>${esc(e.ts.replace('T', ' '))}</td><td class="lab">${esc(e.label || '')}<small>${esc(String(ex.before ?? '∅'))} → ${esc(String(ex.after ?? '∅'))}</small></td>
         <td class="lab" style="text-align:left">${cells.length > 3 ? `${esc(cells[0])} … (${cells.length})` : cells.map(c => `<a href="#" data-go="${esc(c.replace('!', '|'))}">${esc(c)}</a>`).join(', ')}</td>
-        <td style="text-align:left">${codes.map(c => `<span class="pill" style="background:${color(c)}">${c}</span>`).join('')}</td>
+        <td style="text-align:left">${codes.map(c => `<span class="pill" style="background:${color(c)}">${AL(c)}</span>`).join('')}</td>
         <td><button class="mini" data-rev="${e.id}" title="Deshacer este cambio">Deshacer</button></td></tr>`;
     }
     h += '</table></div>';
@@ -671,7 +675,7 @@ async function renderPanel() {
     const [code, ref] = x.dataset.fix.split('|');
     if (!confirm(`Se registrarán cambios en Dimensionamiento de ${code} para moverlo al layout estándar (etiquetas M:P tomadas de ${ref}). Podrá deshacerlos desde el registro. ¿Continuar?`)) return;
     const r = await api('/api/corregir/realinear', { method: 'POST', body: JSON.stringify({ code, ref }) });
-    toast(`Registradas ${r.entrada ? r.entrada.cells.length : 0} celdas para ${code}`); await refreshAll();
+    toast(`Registradas ${r.entrada ? r.entrada.cells.length : 0} celdas para ${AL(code)}`); await refreshAll();
   });
 }
 async function openAt(sheet, addr, code) {

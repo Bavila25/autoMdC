@@ -53,7 +53,7 @@ const scenarioCols = () => {
 
 function layoutSim() {
   const ctx = SIM.ctx;
-  const indOpts = ctx.mdcs.filter(m => m.code.startsWith('IND')).map(m => `<option value="${m.code}" ${m.code === SIM.indSel ? 'selected' : ''}>${m.code} · ${esc(m.name)}</option>`).join('');
+  const indOpts = ctx.mdcs.filter(m => m.code.startsWith('IND')).map(m => `<option value="${m.code}" ${m.code === SIM.indSel ? 'selected' : ''}>${AL(m.code)} · ${esc(m.name)}</option>`).join('');
   const pend = ctx.mdcs.filter(m => m.pendientes);
   return `<div class="pgrid">
   <div class="card span5">
@@ -64,7 +64,7 @@ function layoutSim() {
       <button class="mini" id="mPlus">+0,5</button>
       <input id="mRange" type="range" min="0" max="40" step="0.25" value="${SIM.margen * 100}">
     </div>
-    <div class="actual">${ctx.mdcs.map(m => `<span class="pill" style="background:${m.color}" title="Margen actual LS1 de ${m.code}${m.exacto ? '' : ' (modo distinto de MARGEN: no simulable)'}">${m.code} ${m.ls[0].margen != null ? PCT1.format(m.ls[0].margen) : '?'}${m.exacto ? '' : ' ⚠'}</span>`).join('')}</div>
+    <div class="actual">${ctx.mdcs.map(m => `<span class="pill" style="background:${m.color}" title="Margen actual LS1 de ${AL(m.code)}${m.exacto ? '' : ' (modo distinto de MARGEN: no simulable)'}">${AL(m.code)} ${m.ls[0].margen != null ? PCT1.format(m.ls[0].margen) : '?'}${m.exacto ? '' : ' ⚠'}</span>`).join('')}</div>
     <label class="tog" style="margin:8px 0"><input type="checkbox" id="mPorLs" ${SIM.porLsOn ? 'checked' : ''}> Margen distinto por línea de servicio</label>
     <div id="mLsBox" ${SIM.porLsOn ? '' : 'hidden'}>
       <table class="t lsm">${ctx.ls_nombres.map((n, i) => `<tr><td>LS${i + 1} · ${esc(n)}</td><td><input data-ls="${i + 1}" type="number" step="0.1" placeholder="${(SIM.margen * 100).toFixed(1)}" value="${SIM.porLs[i + 1] != null ? (SIM.porLs[i + 1] * 100).toFixed(2) : ''}"> %</td></tr>`).join('')}</table>
@@ -94,7 +94,7 @@ function layoutSim() {
   </div>
   <div class="card span7">
     <h2>Precio por año y variación <span class="sub">INCOMES DETAIL · % = cambio vs año anterior ·
-      <select id="anioSel">${ctx.mdcs.map(m => `<option value="${m.code}" ${m.code === SIM.anioCode ? 'selected' : ''}>${m.code}</option>`).join('')}</select></span></h2>
+      <select id="anioSel">${ctx.mdcs.map(m => `<option value="${m.code}" ${m.code === SIM.anioCode ? 'selected' : ''}>${AL(m.code)}</option>`).join('')}</select></span></h2>
     <div class="scroll"><table class="t" id="tAnios"></table></div>
   </div>
   <div class="card span5">
@@ -158,7 +158,7 @@ function paintSim() {
   for (const m of ctx.mdcs) {
     const al = ctx.alcance[m.code] || m.ls.map((_, i) => i + 1);
     const t = totalSim(m, al);
-    h += `<tr><td><span class="pill" style="background:${m.color}">${m.code}</span> ${esc(m.name)}${m.exacto ? '' : ' ⚠'}</td><td>${rangos(al)}</td>
+    h += `<tr><td><span class="pill" style="background:${m.color}">${AL(m.code)}</span> ${esc(m.name)}${m.exacto ? '' : ' ⚠'}</td><td>${rangos(al)}</td>
       <td>${m.ls[0].margen != null ? PCT1.format(m.ls[0].margen) : '—'}</td><td>${money(t.act)}</td><td><b>${money(t.sim)}</b></td>
       <td class="${t.sim - t.act >= 0 ? 'up' : 'down'}">${t.sim - t.act >= 0 ? '+' : ''}${money(t.sim - t.act)}</td><td>${pctS(t.sim / t.act - 1)}</td></tr>`;
   }
@@ -208,7 +208,7 @@ function paintSim() {
   $('#tAnios').innerHTML = h;
   // Tasa
   const tk = SIM.tasaKind, all = ctx.mdcs;
-  h = `<tr><th>LS</th>${all.map(m => `<th><span class="sw" style="background:${m.color}"></span>${m.code}</th>`).join('')}</tr>`;
+  h = `<tr><th>LS</th>${all.map(m => `<th><span class="sw" style="background:${m.color}"></span>${AL(m.code)}</th>`).join('')}</tr>`;
   ctx.ls_nombres.forEach((n, i) => {
     h += `<tr><td class="lab" title="${esc(n)}">LS${i + 1}</td>${all.map(m => { const l = lsSim(m)[i]; return `<td title="actual ${money(l[tk])}">${money(l.s[tk])}</td>`; }).join('')}</tr>`;
   });
@@ -219,7 +219,7 @@ function paintSim() {
 async function renderParams(reload = true) {
   if (reload) { const c = await api('/api/sim/contexto'); SIM.ctx.parametros = c.parametros; SIM.ctx.mdcs.forEach(m => { const n = c.mdcs.find(x => x.code === m.code); if (n) m.pendientes = n.pendientes; }); }
   const ctx = SIM.ctx;
-  let h = `<tr><th style="text-align:left">Parámetro</th>${ctx.mdcs.map(m => `<th><span class="sw" style="background:${m.color}"></span>${m.code}</th>`).join('')}<th>Nuevo valor</th><th></th></tr>`;
+  let h = `<tr><th style="text-align:left">Parámetro</th>${ctx.mdcs.map(m => `<th><span class="sw" style="background:${m.color}"></span>${AL(m.code)}</th>`).join('')}<th>Nuevo valor</th><th></th></tr>`;
   for (const p of ctx.parametros) {
     const vals = ctx.mdcs.map(m => p.valores[m.code]);
     const cnt = {}; vals.filter(Boolean).forEach(v => { const k = String(v.pendiente ?? v.base); cnt[k] = (cnt[k] || 0) + 1; });

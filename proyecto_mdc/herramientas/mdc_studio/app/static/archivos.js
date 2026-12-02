@@ -25,7 +25,7 @@ async function renderArchivos() {
     : `<span class="badge" style="background:#fef2f2;color:#b91c1c">faltan: ${esc([...faltan, ...(d.anexos.length ? [] : ['Anexo 7'])].join(', '))}</span>`}</h2><div class="esc">`;
   for (const e of d.escenarios) {
     const ok = e.files.length > 0;
-    h += `<div class="it ${ok ? 'ok' : 'falta'}"><b>${esc(e.code)}</b> · ${esc(e.name)}
+    h += `<div class="it ${ok ? 'ok' : 'falta'}"><b>${esc(AL(e.code))}</b> · ${esc(e.name)}
       ${e.files.length > 1 ? '<span class="badge" style="background:#fff3d1;color:#92400e">varios</span>' : ''}
       <div class="f">${ok ? e.files.map(esc).join('<br>') : 'Falta subir este MdC'}</div></div>`;
   }
@@ -38,7 +38,7 @@ async function renderArchivos() {
   else {
     h += '<div class="scroll"><table class="t"><tr><th style="text-align:left">Archivo</th><th>Tipo</th><th>Escenario</th><th>Tamaño</th><th>Modificado</th><th>Registro</th><th></th></tr>';
     for (const a of d.archivos) {
-      const esc_ = a.code ? `<span class="dot" style="background:${a.color};display:inline-block;width:9px;height:9px;border-radius:50%"></span> ${esc(a.code)}` : esc(a.motivo || '');
+      const esc_ = a.code ? `<span class="dot" style="background:${a.color};display:inline-block;width:9px;height:9px;border-radius:50%"></span> ${esc(AL(a.code))}` : esc(a.motivo || '');
       h += `<tr><td style="text-align:left;word-break:break-all">${esc(a.file)}</td>
         <td><span class="badge ${a.tipo}">${TIPO[a.tipo] || a.tipo}</span></td><td>${esc_}</td>
         <td>${KB(a.bytes)}</td><td>${esc(a.modificado.replace('T', ' '))}</td>

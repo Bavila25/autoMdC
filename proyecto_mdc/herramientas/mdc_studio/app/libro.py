@@ -29,6 +29,15 @@ import generar_anexo7 as GA     # noqa: E402
 import trazabilidad as TZ       # noqa: E402
 
 CODIGOS = list(RL.MDC)          # IND, BLQ, B12, B13, B23, T123
+# Nombre corto del servicio (solo para mostrar; el código interno no cambia)
+ALIAS = {'IND': 'Indep', 'BLQ': 'Bloques', 'B12': 'EU+Can', 'B13': 'EU+Inf', 'B23': 'Can+Inf', 'T123': 'Integral'}
+DE_ALIAS = {v.lower(): k for k, v in ALIAS.items()}
+
+
+def a_codigo(x):
+    """Acepta código (B13) o nombre corto (EU+Inf)."""
+    x = x.strip()
+    return DE_ALIAS.get(x.lower(), x.upper())
 MAESTRO = 'IND'
 HOJAS_NO_PROPAGAR = re.compile(r'^0\d_')
 HOJAS_TRABAJO = {'Hoja1', 'Hoja2', 'Hoja3'}
@@ -236,7 +245,7 @@ class Libro:
         out = []
         m = next((x for x in ws.mdcs if x['code'] == origen), None)
         if m:
-            out.append({'ruta': 'actual', 'titulo': f'{origen} actual · {m["file"]}'})
+            out.append({'ruta': 'actual', 'titulo': f'{ALIAS.get(origen, origen)} actual · {m["file"]}'})
         ret = os.path.join(ws.orig_dir, '_retirados')
         if os.path.isdir(ret):
             for lote in sorted(os.listdir(ret), reverse=True):
@@ -245,7 +254,7 @@ class Libro:
                     continue
                 for f in sorted(os.listdir(d)):
                     if f.lower().endswith(('.xlsx', '.xlsm')) and _escenario_de(ws, f) == origen:
-                        out.append({'ruta': f'_retirados/{lote}/{f}', 'titulo': f'{origen} retirado el {lote} · {f}'})
+                        out.append({'ruta': f'_retirados/{lote}/{f}', 'titulo': f'{ALIAS.get(origen, origen)} retirado el {lote} · {f}'})
         return out
 
     def todos_candidatos(self):
@@ -286,8 +295,9 @@ class Libro:
         files = self.archivos('originales')
         base = PC.cargar_base(self._base_pkl(origen))
         lista = lambda k: {x.strip() for x in (op.get(k) or '').split(',') if x.strip()} or None
+        dest = {a_codigo(x) for x in (lista('destinos') or [])} or None
         res = PC.detectar(files, origen, base, solo=lista('hojas'), excl=lista('excluir_hojas') or set(),
-                          destinos=lista('destinos'), log=self._log)
+                          destinos=dest, log=self._log)
         res['origen'] = origen
         self._propagacion = res
         por_hoja = collections.Counter(h for h, _ in res['cambios'])

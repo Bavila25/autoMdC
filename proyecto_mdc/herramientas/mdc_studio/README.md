@@ -164,4 +164,5 @@ copia con su registro `_cambios.xlsx`. Muestra chequeos del libro, cambios, la *
 - Las celdas con fórmula matricial ({=...}) no se pueden editar desde la app; edítelas en Excel.
 - Si cambia un xlsx (vista *Archivos* o a mano en `originales` + reiniciar), se reindexa solo ese archivo.
   El registro de cambios se mantiene y se aplica por dirección de celda, así que revíselo si cambió la estructura del archivo.
+- En pantalla cada MdC se muestra con el nombre corto de su servicio: **Indep** (IND, maestro), **Bloques** (BLQ), **EU+Can** (B12), **EU+Inf** (B13), **Can+Inf** (B23) e **Integral** (T123). Los códigos internos no cambian (los usan las herramientas, el registro y los nombres de archivo). Se cambian en `ALIAS` de `static/app.js` y `app/libro.py`.
 - El Independiente se identifica como **IND** (maestro). Los espacios de trabajo que lo tenían como `IND_MG25` se migran solos.
