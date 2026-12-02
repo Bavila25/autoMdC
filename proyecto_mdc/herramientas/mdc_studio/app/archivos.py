@@ -14,6 +14,7 @@ from . import xlsx_io
 
 EXTS = ('.xlsx', '.xlsm')
 RETIRADOS = '_retirados'
+COMPARAR = '_comparar'      # versiones para comparar: no entran al libro ni reemplazan a nadie
 SUBIENDO = '.subiendo'
 
 # Escenarios esperados del libro (ESTADO §1). Un código de MdC Studio cuenta para el escenario
@@ -35,7 +36,7 @@ def _ts():
 def nombre_seguro(nombre):
     """Valida el nombre que manda el navegador: solo el nombre base, extensión xlsx/xlsm."""
     base = os.path.basename((nombre or '').replace('\\', '/')).strip()
-    if not base or base.startswith(('.', '~$')) or base in (RETIRADOS, SUBIENDO):
+    if not base or base.startswith(('.', '~$')) or base in (RETIRADOS, SUBIENDO, COMPARAR):
         raise ValueError(f'Nombre de archivo no válido: «{nombre}»')
     if not base.lower().endswith(EXTS):
         raise ValueError(f'«{base}»: solo se aceptan archivos .xlsx o .xlsm')
@@ -56,6 +57,8 @@ def clasificar(path):
         return {'tipo': 'mdc', 'hojas': len(hojas), 'motivo': ''}
     if {'02_Servicios', '08_Dotacion', '01_Cobertura'} <= hojas:
         return {'tipo': 'anexo', 'hojas': len(hojas), 'motivo': ''}
+    if {'Calculo BAU', 'Resumen', 'Toma Datos'} <= hojas:
+        return {'tipo': 'dimensionado', 'hojas': len(hojas), 'motivo': 'dimensionado de Mesa de Ayuda (se compara en la vista Comparar)'}
     return {'tipo': 'otro', 'hojas': len(hojas), 'motivo': 'libro de apoyo (no es MdC ni Anexo 7)'}
 
 
@@ -101,8 +104,17 @@ def listar(ws):
             if os.path.isdir(dl):
                 for f in sorted(os.listdir(dl)):
                     retirados.append({'lote': lote, 'file': f})
+    comparar = []
+    cdir = os.path.join(ws.orig_dir, COMPARAR)
+    if os.path.isdir(cdir):
+        for f in sorted(os.listdir(cdir)):
+            if f.lower().endswith(EXTS):
+                d = _info(os.path.join(cdir, f))
+                d.update(clasificar(os.path.join(cdir, f)))
+                d['escenario'] = _escenario_de(ws, f) if d['tipo'] == 'mdc' else None
+                comparar.append(d)
     return {'carpeta': ws.orig_dir, 'archivos': archivos, 'escenarios': escenarios,
-            'anexos': anexos, 'retirados': retirados,
+            'anexos': anexos, 'retirados': retirados, 'comparar': comparar,
             'completo': all(e['files'] for e in escenarios) and bool(anexos)}
 
 
@@ -115,8 +127,8 @@ def _retirar(ws, file, lote):
 
 def _escenario_de(ws, path):
     """Código de escenario esperado que tendría este archivo según su nombre (o None)."""
-    from .model import KNOWN
-    low = os.path.basename(path).lower()
+    from .model import KNOWN, norm_nombre
+    low = norm_nombre(os.path.basename(path))
     for pat, code, _n, _c in KNOWN:
         if pat in low:
             for esp, _nom, alias in ESPERADOS:
@@ -126,9 +138,13 @@ def _escenario_de(ws, path):
     return None
 
 
-def recibir(ws, uploads):
+def recibir(ws, uploads, comparar=False):
     """uploads: [(nombre, fileobj)]. Guarda cada archivo; si ya hay uno del mismo escenario
-    (o el mismo Anexo / mismo nombre), el anterior se mueve a _retirados. -> resumen."""
+    (o el mismo Anexo / mismo nombre), el anterior se mueve a _retirados. -> resumen.
+    Con comparar=True los archivos van a originales/_comparar/: no entran al libro ni reemplazan a nadie
+    (p. ej. un Independiente anterior para compararlo con el actual)."""
+    if comparar:
+        return _recibir_comparar(ws, uploads)
     tmp_dir = os.path.join(ws.orig_dir, SUBIENDO)
     os.makedirs(tmp_dir, exist_ok=True)
     lote = _ts()
@@ -172,6 +188,43 @@ def recibir(ws, uploads):
     return {'lote': lote, 'recibidos': resumen,
             'reindexar': any(r['tipo'] == 'mdc' or any(_es_mdc(ws, f) for f in r['reemplaza'])
                              for r in resumen)}
+
+
+def _recibir_comparar(ws, uploads):
+    cdir = os.path.join(ws.orig_dir, COMPARAR)
+    os.makedirs(cdir, exist_ok=True)
+    lote, resumen = _ts(), []
+    for nombre, fh in uploads:
+        base = nombre_seguro(nombre)
+        tmp = os.path.join(cdir, SUBIENDO + base)
+        with open(tmp, 'wb') as out:
+            shutil.copyfileobj(fh, out, 1 << 20)
+        cl = clasificar(tmp)
+        if cl['tipo'] == 'ilegible':
+            os.remove(tmp)
+            raise ValueError(f'«{base}»: {cl["motivo"]}')
+        dst = os.path.join(cdir, base)
+        reemplaza = []
+        if os.path.exists(dst):                       # mismo nombre en _comparar: el anterior a _retirados
+            d = os.path.join(ws.orig_dir, RETIRADOS, lote)
+            os.makedirs(d, exist_ok=True)
+            shutil.move(dst, os.path.join(d, base))
+            reemplaza.append(base)
+        os.replace(tmp, dst)
+        resumen.append({'file': base, 'tipo': cl['tipo'], 'reemplaza': reemplaza, 'escenario': None, 'comparar': True})
+    return {'lote': lote, 'recibidos': resumen, 'reindexar': False}
+
+
+def retirar_comparar(ws, file):
+    base = nombre_seguro(file)
+    src = os.path.join(ws.orig_dir, COMPARAR, base)
+    if not os.path.exists(src):
+        raise FileNotFoundError(base)
+    lote = _ts()
+    d = os.path.join(ws.orig_dir, RETIRADOS, lote)
+    os.makedirs(d, exist_ok=True)
+    shutil.move(src, os.path.join(d, base))
+    return {'lote': lote, 'file': base, 'reindexar': False}
 
 
 def _es_mdc(ws, file):

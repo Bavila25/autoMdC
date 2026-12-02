@@ -41,6 +41,7 @@ from openpyxl.utils import get_column_letter
 warnings.filterwarnings('ignore')
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(AQUI, 'mdc_studio', 'app'))
+sys.path.insert(0, AQUI)
 from xlsx_io import write_package  # noqa: E402
 
 MDC = {  # código: (patrón en el nombre, hoja del Anexo, fila inicial, fila final)
@@ -133,12 +134,13 @@ def verificar(path):
 
 
 def buscar_mdc(carpeta):
-    archivos = [f for f in glob.glob(os.path.join(carpeta, '*.xlsx')) if 'MdC' in os.path.basename(f)]
+    from revisar_libro import norm_nombre
+    archivos = [f for f in glob.glob(os.path.join(carpeta, '*.xlsx')) if 'mdc' in norm_nombre(os.path.basename(f))]
     res = {}
     for cod, (pat, *_r) in MDC.items():
-        hit = [f for f in archivos if pat in os.path.basename(f)]
+        hit = [f for f in archivos if norm_nombre(pat) in norm_nombre(os.path.basename(f))]
         if cod == 'B12':
-            hit = [f for f in hit if 'Combinaci' in f]
+            hit = [f for f in hit if 'combinaci' in norm_nombre(os.path.basename(f))]
         if len(hit) != 1:
             raise ErrorAnexo(f'{cod}: se esperaba 1 archivo con "{pat}", hay {len(hit)}: {hit}')
         res[cod] = hit[0]

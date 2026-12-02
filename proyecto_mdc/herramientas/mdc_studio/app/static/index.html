@@ -16,9 +16,11 @@
     <button data-view="libro" class="view" title="Revisión del libro, vínculos entre MdC y propagación desde el Independiente">Libro</button>
     <button data-view="anexo" class="view" title="Generar el Anexo 7 desde los 6 MdC">Anexo 7</button>
     <button data-view="traz" class="view" title="De cada precio del Anexo hasta Dimensionamiento">Trazabilidad</button>
+    <button data-view="comparar" class="view" title="Comparar un MdC con otra versión, y el Dimensionado de Mesa con el MdC">Comparar</button>
     <button data-view="archivos" class="view" title="Subir, reemplazar o retirar los xlsx del espacio de trabajo">Archivos</button>
   </div>
   <div class="spacer"></div>
+  <button id="btnProyecto" class="ghost" title="Proyectos, sus archivos y crear un MdC nuevo">📁 Proyecto</button>
   <div id="jobs" class="jobs"></div>
   <button id="btnRegistro" class="ghost" title="Registro de cambios">Registro <b id="nCambios">0</b></button>
   <button id="btnGuardar" class="primary" title="Escribe los cambios en una copia de cada xlsx (salida/AAAAMMDD_hhmmss)">Guardar versión</button>
@@ -73,7 +75,22 @@
 <section id="libroView" class="pview" hidden></section>
 <section id="anexoView" class="pview" hidden></section>
 <section id="trazView" class="pview" hidden></section>
+<section id="compararView" class="pview" hidden></section>
 <div id="syncbar" hidden></div>
+
+<div id="launch" hidden>
+  <div class="ln-top">
+    <div class="brand"><span class="logo">▦</span> MdC Studio <small>proyecto y archivos</small></div>
+    <span class="ln-sp"></span>
+    <label class="tog"><input type="checkbox" id="lnAlIniciar"> Mostrar al iniciar</label>
+    <button id="lnAbrir" class="primary">▶ Abrir el proyecto</button>
+  </div>
+  <div class="ln-body">
+    <aside id="lnLeft"></aside>
+    <main id="lnMain"><div class="hint">Cargando…</div></main>
+  </div>
+</div>
+<div id="crearModal" class="modal" hidden><div class="card mbox" id="crearBox"></div></div>
 
 <div id="loading">
   <div class="card">
@@ -89,5 +106,7 @@
 <script src="/static/sim.js"></script>
 <script src="/static/archivos.js"></script>
 <script src="/static/libro.js"></script>
+<script src="/static/comparar.js"></script>
+<script src="/static/proyecto.js"></script>
 </body>
 </html>

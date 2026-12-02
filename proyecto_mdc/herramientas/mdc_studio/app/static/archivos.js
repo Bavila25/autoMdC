@@ -4,7 +4,7 @@
 'use strict';
 
 const KB = n => n >= 1 << 20 ? NF2.format(n / (1 << 20)) + ' MB' : NF0.format(n / 1024) + ' KB';
-const TIPO = { mdc: 'MdC', anexo: 'Anexo 7', otro: 'Apoyo', ilegible: 'Ilegible' };
+const TIPO = { mdc: 'MdC', anexo: 'Anexo 7', dimensionado: 'Dimensionado', otro: 'Apoyo', ilegible: 'Ilegible' };
 
 async function renderArchivos() {
   const box = $('#archivosView');
@@ -19,6 +19,8 @@ async function renderArchivos() {
       <input id="fileIn" type="file" multiple accept=".xlsx,.xlsm" hidden>
       <div class="hint" style="margin-top:8px">El escenario se reconoce por el nombre (Independiente, Bloques, EndUserCanales, EnduserInfra, CanalesInfra, Integra).
       Si ya hay un archivo del mismo escenario o un Anexo, el anterior se mueve a <code>_retirados/</code>; no se borra nada.</div>
+      <label class="tog" style="justify-content:center;margin-top:8px" title="Para un Independiente anterior u otra versión: queda en originales/_comparar y se compara en la vista Comparar">
+        <input type="checkbox" id="upComparar"> Subir <b>solo para comparar</b> (no reemplaza al actual ni entra al libro)</label>
       <div id="upMsg" class="hint"></div></div></div>`;
 
   h += `<div class="card span12"><h2>Libro de 6 MdC + Anexo ${d.completo ? '<span class="badge anexo">completo</span>'
@@ -49,6 +51,14 @@ async function renderArchivos() {
   }
   h += '</div>';
 
+  if ((d.comparar || []).length) {
+    h += `<div class="card span12"><h2>Para comparar <span class="sub">${d.comparar.length} archivo(s) en originales/_comparar · no entran al libro</span></h2><div class="scroll"><table class="t">
+      <tr><th style="text-align:left">Archivo</th><th>Tipo</th><th>Escenario</th><th>Tamaño</th><th>Modificado</th><th></th></tr>`;
+    for (const a of d.comparar) h += `<tr><td style="text-align:left;word-break:break-all">${esc(a.file)}</td><td><span class="badge ${a.tipo}">${TIPO[a.tipo] || a.tipo}</span></td>
+      <td>${a.escenario ? esc(AL(a.escenario)) : ''}</td><td>${KB(a.bytes)}</td><td>${esc(a.modificado.replace('T', ' '))}</td>
+      <td><button class="mini" onclick="setView('comparar')">Comparar</button> <button class="mini" data-retc="${esc(a.file)}">Retirar</button></td></tr>`;
+    h += '</table></div></div>';
+  }
   if (d.retirados.length) {
     h += `<div class="card span12"><h2>Retirados <span class="sub">en originales/_retirados (para recuperar uno, vuelva a subirlo)</span></h2><div class="scroll"><table class="t">
       <tr><th>Lote</th><th style="text-align:left">Archivo</th></tr>`;
@@ -64,18 +74,26 @@ async function renderArchivos() {
   drop.ondragleave = () => drop.classList.remove('on');
   drop.ondrop = ev => { ev.preventDefault(); drop.classList.remove('on'); subirArchivos([...ev.dataTransfer.files], d); };
   box.querySelectorAll('[data-ret]').forEach(b => b.onclick = () => retirarArchivo(b.dataset.ret, +b.dataset.reg));
+  box.querySelectorAll('[data-retc]').forEach(b => b.onclick = async () => {
+    if (!confirm(`Retirar «${b.dataset.retc}» de los archivos para comparar? Se mueve a _retirados; no se borra.`)) return;
+    try { await api('/api/archivos/retirar', { method: 'POST', body: JSON.stringify({ file: b.dataset.retc, comparar: true }) }); renderArchivos(); }
+    catch (e) { toast(e.message, true); }
+  });
 }
 
 function subirArchivos(files, d) {
   files = files.filter(f => /\.(xlsx|xlsm)$/i.test(f.name));
   if (!files.length) { toast('Solo se aceptan archivos .xlsx o .xlsm', true); return; }
-  const conRegistro = d.archivos.filter(a => a.registro).map(a => a.code);
+  const comparar = $('#upComparar') && $('#upComparar').checked;
+  const conRegistro = comparar ? [] : d.archivos.filter(a => a.registro).map(a => a.code);
   let aviso = `Se subirán ${files.length} archivo(s):\n` + files.map(f => '  · ' + f.name).join('\n')
-    + '\n\nSi ya hay uno del mismo escenario, el anterior se mueve a _retirados.';
+    + (comparar ? '\n\nSolo para comparar: quedan en originales/_comparar, no reemplazan a ningún MdC ni entran al libro.'
+      : '\n\nSi ya hay uno del mismo escenario, el anterior se mueve a _retirados.');
   if (conRegistro.length) aviso += `\n\nOjo: el registro tiene cambios para ${conRegistro.join(', ')}; si reemplaza esos MdC, los cambios se aplicarán sobre el archivo nuevo.`;
   if (!confirm(aviso)) return;
   const fd = new FormData();
   files.forEach(f => fd.append('files', f, f.name));
+  if (comparar) fd.append('comparar', '1');
   const xhr = new XMLHttpRequest();
   const msg = $('#upMsg');
   xhr.upload.onprogress = ev => { if (ev.lengthComputable) msg.textContent = `Subiendo… ${Math.round(100 * ev.loaded / ev.total)}%`; };

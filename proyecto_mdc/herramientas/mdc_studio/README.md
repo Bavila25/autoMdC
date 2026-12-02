@@ -156,7 +156,37 @@ copia con su registro `_cambios.xlsx`. Muestra chequeos del libro, cambios, la *
 **Trazabilidad** (paso 3): cada línea del Anexo → fila de PRICING → filas de detalle → LS → fila de Dimensionamiento
 (perfil, FTE, tipo, salario), con control Fee A1 = PRICING. Clic en una línea muestra la cadena; los enlaces abren la celda.
 
-## 9. Notas del modelo
+## 9. Proyecto y archivos (pantalla previa) · Comparar
+
+**📁 Proyecto** (se abre al iniciar; se puede desactivar con «Mostrar al iniciar»):
+- **Proyectos**: cada proyecto es una carpeta con sus MdC, registro, versiones y Anexos. El actual es la carpeta del
+  workspace (`principal`); los nuevos van en `workspace/proyectos/<id>/`. Clic en un proyecto lo abre (no se puede
+  cambiar mientras se lee, recalcula o corre una tarea).
+- **Archivero**: un cajón por hoja del Anexo (02 Servicios · 03 Bloques · 04 Combinaciones · 05 Integral), el Anexo 7,
+  los escenarios nuevos, «⇄ Para comparar» y los retirados. Cada ficha muestra tamaño, fecha, cambios del registro y origen.
+- **✨ Crear → Nuevo MdC**: copia exacta o «desde cero» (FTE, curva y cantidades en 0; sueldos, precios y fórmulas
+  intactos; los gráficos se conservan). Con rol del Anexo libre o como escenario nuevo `N_…`. «Desde cero» queda con los
+  precios del base hasta recalcular (Excel al abrirlo, o Guardar versión + Recalcular).
+- **✨ Crear → Nuevo proyecto**: carpeta vacía; se suben sus archivos en *Archivos*.
+
+**Reconocimiento de archivos**: el escenario se reconoce por el nombre sin tildes ni símbolos, así que
+`Combinación_EndUser+Canales`, `Combinacio_n_EndUserCanales` o `CombinaciónEnduser+Infra` funcionan igual.
+El Anexo 7 se reconoce como Anexo y el Dimensionado de Mesa (.xlsm) como Dimensionado.
+
+**Solo para comparar** (casilla en *Archivos*): para un Independiente anterior u otra versión. Va a
+`originales/_comparar/`: no reemplaza al actual ni entra al libro. El Independiente anterior es opcional.
+
+**Comparar**:
+- *Dos versiones de un MdC*: celdas distintas por tema (sueldos, FTE, curva, costos, parámetros…), Fee A1 por línea
+  del Anexo y total del contrato. Los vínculos se comparan por nombre de archivo y se ignoran diferencias de escritura
+  entre Excel y LibreOffice.
+- *Dimensionado de Mesa contra el MdC*: FTE por año del Dimensionado («Calculo BAU», «Resumen») frente a las filas de
+  Mesa de Ayuda y Mesa Móvil del Dimensionamiento (promedio de la curva mensual), con la equivalencia L1 Agent ↔
+  Analista nivel 1.
+
+Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studio/`).
+
+## 10. Notas del modelo
 
 - El **margen** que usan los precios es `DASHBOARD!C9:C18` (una celda por LS: LS1 = C9 … LS10 = C18).
   - En los MdC originales, `DASHBOARD!D6` («Insert Margin here») no alimenta los precios.

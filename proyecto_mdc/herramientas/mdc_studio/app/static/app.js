@@ -60,6 +60,10 @@ const ALS = cs => [...cs].map(AL).join(', ');
 /* ---------------------------------------------------------------- estado general */
 async function loadEstado() {
   const e = await api('/api/estado');
+  if (S.estado && S.estado.workspace && e.workspace !== S.estado.workspace) {   // se abrió otro proyecto (p. ej. en otra pestaña)
+    try { sessionStorage.setItem('mdc_ln_force', '1'); } catch (err) { }
+    location.reload(); return e;
+  }
   S.estado = e;
   if (!S.mdcs.length) {
     S.mdcs = e.mdcs; S.codes = e.mdcs.map(m => m.code);
@@ -99,6 +103,7 @@ async function boot() {
   setInterval(pollJobs, 2500);
 }
 async function pollJobs() {
+  if (S.cambiandoProyecto) return;
   const wasRunning = S.estado && S.estado.recalculo.running;
   const e = await loadEstado();
   if (wasRunning && !e.recalculo.running) {
@@ -524,13 +529,14 @@ document.querySelectorAll('.views button').forEach(b => b.onclick = () => setVie
 function setView(v) {
   S.view = v;
   document.querySelectorAll('.views button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
-  for (const k of ['hoja', 'panel', 'sim', 'archivos', 'libro', 'anexo', 'traz']) $(`#${k}View`).hidden = v !== k;
+  for (const k of ['hoja', 'panel', 'sim', 'archivos', 'libro', 'anexo', 'traz', 'comparar']) $(`#${k}View`).hidden = v !== k;
   $('#hojaView').style.display = v === 'hoja' ? 'flex' : 'none';
   renderView(v);
 }
 function renderView(v) {
   if (v === 'panel') renderPanel(); else if (v === 'sim') renderSim(); else if (v === 'archivos') renderArchivos();
   else if (v === 'libro') renderLibro(); else if (v === 'anexo') renderAnexo(); else if (v === 'traz') renderTraz();
+  else if (v === 'comparar') renderComparar();
   else { renderGrid(); }
 }
 $('#btnRegistro').onclick = async () => { setView('panel'); setTimeout(() => $('#registro')?.scrollIntoView({ behavior: 'smooth' }), 300); };

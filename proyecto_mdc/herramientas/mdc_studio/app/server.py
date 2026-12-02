@@ -2,12 +2,15 @@ import os
 import threading
 import webbrowser
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import archivos
 from .libro import Libro
+from .proyecto import Proyecto
+from . import comparar as CMP
+from .catalogo_proyectos import CatalogoProyectos
 from .model import Workspace, parse_input
 from .sim import Simulador
 
@@ -16,6 +19,23 @@ app = FastAPI(title='MdC Studio')
 WS: Workspace = None
 SIM: Simulador = None
 LIB: Libro = None
+CATALOGO: CatalogoProyectos = None
+_proyecto_lock = threading.RLock()
+
+
+def abrir_workspace(pid):
+    """Abre el proyecto pid: crea su Workspace, Simulador y Libro y los deja como globales.
+    No cambia si el proyecto actual está leyendo, recalculando o corriendo una tarea del libro."""
+    global WS, SIM, LIB
+    with _proyecto_lock:
+        carpeta = CATALOGO.carpeta(pid)
+        if WS is not None and (WS.index_job.running or WS.recalc_job.running or (LIB is not None and LIB.job['running'])):
+            raise ValueError('El proyecto actual está leyendo, recalculando o corriendo una tarea: espere a que termine.')
+        w = Workspace(str(carpeta))
+        WS, SIM, LIB = w, Simulador(w), Libro(w)
+        CATALOGO.seleccionar(pid)
+        w.start_index()
+        return w
 
 
 def ws():
@@ -68,12 +88,13 @@ def archivos_listar():
 
 
 @app.post('/api/archivos/subir')
-def archivos_subir(files: list[UploadFile] = File(...)):
-    """Sube uno o varios xlsx/xlsm a originales/. El anterior del mismo escenario va a _retirados/."""
+def archivos_subir(files: list[UploadFile] = File(...), comparar: str = Form('')):
+    """Sube uno o varios xlsx/xlsm a originales/. El anterior del mismo escenario va a _retirados/.
+    Con comparar=1 van a originales/_comparar/ (no entran al libro ni reemplazan a nadie)."""
     w = ws()
     _sin_trabajos(w)
     try:
-        r = archivos.recibir(w, [(f.filename, f.file) for f in files])
+        r = archivos.recibir(w, [(f.filename, f.file) for f in files], comparar=comparar in ('1', 'true', 'si'))
     except ValueError as e:
         raise HTTPException(400, str(e))
     if r['reindexar']:
@@ -87,7 +108,8 @@ async def archivos_retirar(req: Request):
     _sin_trabajos(w)
     body = await req.json()
     try:
-        r = archivos.retirar(w, body.get('file'))
+        r = (archivos.retirar_comparar(w, body.get('file')) if body.get('comparar')
+             else archivos.retirar(w, body.get('file')))
     except ValueError as e:
         raise HTTPException(400, str(e))
     except FileNotFoundError:
@@ -95,6 +117,67 @@ async def archivos_retirar(req: Request):
     if r['reindexar']:
         w.reload()
     return {'ok': True, **r}
+
+
+# ------------------------------------------------------------------ proyectos y pantalla previa
+@app.get('/api/proyecto')
+def proyecto_info():
+    return Proyecto(ws()).info()
+
+
+@app.post('/api/proyecto')
+async def proyecto_guardar(req: Request):
+    b = await _body(req)
+    try:
+        return Proyecto(ws()).guardar(b.get('nombre'), b.get('nota'))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post('/api/mdc/crear')
+async def mdc_crear(req: Request):
+    b = await _body(req)
+    try:
+        return Proyecto(ws()).crear(b.get('nombre'), b.get('base'), b.get('modo') or 'copia', b.get('code'), b.get('nota') or '')
+    except (ValueError, OSError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get('/api/proyectos')
+def proyectos_listar():
+    if CATALOGO is None:
+        raise HTTPException(503, 'Catálogo de proyectos no inicializado')
+    return {'proyectos': CATALOGO.listar(), 'activo': CATALOGO.activo()}
+
+
+@app.post('/api/proyectos')
+def proyectos_crear(body: dict):
+    try:
+        return {'proyecto': CATALOGO.crear(body.get('nombre'), body.get('nota', ''))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post('/api/proyectos/abrir')
+def proyectos_abrir(body: dict):
+    try:
+        abrir_workspace(body.get('id'))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {'ok': True, 'id': body.get('id')}
+
+
+@app.get('/api/archivos/descargar')
+def archivos_descargar(file: str, retirado: str = '', comparar: str = ''):
+    """Descarga un xlsx del proyecto (originales/ o, con retirado=<lote>/<archivo>, de _retirados/)."""
+    w = ws()
+    base = os.path.realpath(w.orig_dir)
+    p = os.path.realpath(os.path.join(w.orig_dir, archivos.RETIRADOS, retirado) if retirado
+                         else os.path.join(w.orig_dir, archivos.COMPARAR, archivos.nombre_seguro(file)) if comparar
+                         else os.path.join(w.orig_dir, archivos.nombre_seguro(file)))
+    if not p.startswith(base + os.sep) or not os.path.isfile(p) or not p.lower().endswith(archivos.EXTS):
+        raise HTTPException(404, 'Archivo no disponible')
+    return FileResponse(p, filename=os.path.basename(p))
 
 
 @app.get('/api/hoja')
@@ -255,7 +338,7 @@ def libro_estado():
 
 @app.get('/api/libro/resultado/{nombre}')
 def libro_resultado(nombre: str):
-    if nombre not in ('revision', 'propagacion', 'anexo', 'trazabilidad', 'flujo'):
+    if nombre not in ('revision', 'propagacion', 'anexo', 'trazabilidad', 'flujo', 'comparar'):
         raise HTTPException(404, 'Resultado desconocido')
     return {'resultado': lib().cargar(nombre)}
 
@@ -303,6 +386,43 @@ async def libro_trazabilidad(req: Request):
     return _lanzar(lib().trazar, (await _body(req)).get('fuente'))
 
 
+# ------------------------------------------------------------------ comparar
+@app.get('/api/comparar/fuentes')
+def comparar_fuentes():
+    return {'fuentes': CMP.fuentes(ws())}
+
+
+@app.post('/api/comparar/mdc')
+async def comparar_mdc(req: Request):
+    b = await _body(req)
+    w, L = ws(), lib()
+    try:
+        pa, pb = CMP.ruta(w, b.get('a')), CMP.ruta(w, b.get('b'))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if pa == pb:
+        raise HTTPException(400, 'Elija dos archivos distintos.')
+
+    def tarea():
+        r = CMP.comparar_mdc(pa, pb, log=L._log)
+        r['a_id'], r['b_id'], r['fecha'] = b.get('a'), b.get('b'), __import__('app.model', fromlist=['now_iso']).now_iso()
+        L.guardar('comparar', r)
+        L._log(f'{r["n_celdas"]} celdas distintas en {len(r["por_hoja"])} hojas · {len(r["precios"])} líneas con Fee A1 distinto')
+    return _lanzar(L.lanzar, 'comparar', tarea)
+
+
+@app.post('/api/comparar/dimensionado')
+async def comparar_dimensionado(req: Request):
+    b = await _body(req)
+    w = ws()
+    try:
+        pd, pm = CMP.ruta(w, b.get('dim')), CMP.ruta(w, b.get('mdc'))
+        code = next((m['code'] for m in w.mdcs if os.path.abspath(m['path']) == pm), b.get('code'))
+        return CMP.comparar_dimensionado(pd, pm, code)
+    except (ValueError, KeyError) as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get('/api/descargar')
 def descargar(ruta: str):
     """Descarga un archivo generado (solo dentro de workspace/salida)."""
@@ -316,11 +436,10 @@ def descargar(ruta: str):
 
 
 def run(workspace, host='127.0.0.1', port=8765, open_browser=True):
-    global WS, SIM, LIB
-    WS = Workspace(workspace)
-    SIM = Simulador(WS)
-    LIB = Libro(WS)
-    WS.start_index()
+    global CATALOGO
+    os.makedirs(workspace, exist_ok=True)
+    CATALOGO = CatalogoProyectos(workspace)
+    abrir_workspace(CATALOGO.activo())
     if open_browser:
         threading.Timer(1.5, lambda: webbrowser.open(f'http://{host}:{port}/')).start()
     import uvicorn

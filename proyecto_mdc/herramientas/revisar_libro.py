@@ -59,6 +59,14 @@ def ls_de_fila(r):
     return ls if r <= 79 else None
 
 
+def norm_nombre(nombre):
+    """Sin tildes, minúsculas, solo letras y números: «Combinación_EndUser+Canales» → «combinacionendusercanales»."""
+    import unicodedata
+    t = unicodedata.normalize('NFKD', str(nombre))
+    t = ''.join(ch for ch in t if not unicodedata.combining(ch))
+    return re.sub(r'[^a-z0-9]', '', t.lower())
+
+
 def buscar(carpeta):
     try:
         return buscar_archivos(carpeta)
@@ -68,10 +76,11 @@ def buscar(carpeta):
 
 def buscar_archivos(carpeta):
     """{código: ruta} de los 6 MdC de la carpeta. ValueError si falta o sobra alguno."""
-    fs = [f for f in glob.glob(os.path.join(carpeta, '*.xlsx')) if 'MdC' in os.path.basename(f)]
+    fs = [f for f in glob.glob(os.path.join(carpeta, '*.xlsx')) if 'mdc' in norm_nombre(os.path.basename(f))]
     out = {}
     for c, pat in MDC.items():
-        hit = [f for f in fs if pat in os.path.basename(f) and (c != 'B12' or 'Combinaci' in f)]
+        hit = [f for f in fs if norm_nombre(pat) in norm_nombre(os.path.basename(f))
+               and (c != 'B12' or 'combinaci' in norm_nombre(os.path.basename(f)))]
         if len(hit) != 1:
             raise ValueError(f'{c}: {len(hit)} archivos con "{pat}"')
         out[c] = hit[0]

@@ -28,7 +28,7 @@ from . import xlsx_io
 from .xlsx_io import is_formula, split_addr
 
 KNOWN = [  # patrón en nombre de archivo -> código, nombre, color
-    (r'independiente_1', 'IND_1', 'Independiente (_1, Ver1.0)', '#2563eb'),
+    (r'independiente1', 'IND_1', 'Independiente (_1, Ver1.0)', '#2563eb'),
     (r'independiente', 'IND', 'Independiente (maestro)', '#0891b2'),
     (r'bloques', 'BLQ', 'Bloques M01·M02·M03', '#7c3aed'),
     (r'endusercanales', 'B12', 'End User + Canales', '#db2777'),
@@ -55,6 +55,15 @@ DEFAULT_INDICATORS = [
 DEFAULT_TARIFFS = {'sheet': '02_Servicios', 'first_row': 8, 'last_row': 42,
                    'id_col': 'D', 'label_col': 'E', 'value_col': 'H',
                    'title': 'Fee unitario A1 (PEN) por perfil · 02_Servicios'}
+
+
+def norm_nombre(nombre):
+    """Nombre de archivo para reconocer el escenario: sin tildes, en minúsculas y solo letras y números.
+    «Combinación_EndUser+Canales» → «combinacionendusercanales»."""
+    import unicodedata
+    t = unicodedata.normalize('NFKD', str(nombre))
+    t = ''.join(ch for ch in t if not unicodedata.combining(ch))
+    return re.sub(r'[^a-z0-9]', '', t.lower())
 
 
 def now_iso():
@@ -199,7 +208,7 @@ class Workspace:
             if f in cfg:
                 m = dict(cfg[f])
             else:
-                low = f.lower()
+                low = norm_nombre(f)
                 m = None
                 for pat, code, name, color in KNOWN:
                     if pat in low and code not in used:
