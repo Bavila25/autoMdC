@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import archivos
+from .libro import Libro
 from .model import Workspace, parse_input
 from .sim import Simulador
 
@@ -14,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 app = FastAPI(title='MdC Studio')
 WS: Workspace = None
 SIM: Simulador = None
+LIB: Libro = None
 
 
 def ws():
@@ -56,7 +58,7 @@ def estado():
 
 # ------------------------------------------------------------------ archivos del espacio de trabajo
 def _sin_trabajos(w):
-    if w.index_job.running or w.recalc_job.running:
+    if w.index_job.running or w.recalc_job.running or (LIB is not None and LIB.job['running']):
         raise HTTPException(409, 'Hay un indexado o recálculo en curso; espere a que termine.')
 
 
@@ -122,7 +124,7 @@ async def editar(req: Request):
     sheet = body['sheet']
     changes = []
     for ch in body.get('cambios', []):
-        content = parse_input(ch.get('texto'))
+        content = ch['contenido'] if 'contenido' in ch else parse_input(ch.get('texto'))
         codes = ch.get('ambito') or ([ch['code']] if ch.get('code') else [])
         for code in codes:
             changes.append({'code': code, 'addr': ch['addr'], 'content': content})
@@ -130,7 +132,7 @@ async def editar(req: Request):
         entry = w.edit(sheet, changes, label=body.get('label', ''))
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {'ok': True, 'entrada': entry}
+    return {'ok': True, 'entrada': entry, 'sincronia': LIB.sincronia(sheet, entry)}
 
 
 @app.get('/api/registro')
@@ -217,10 +219,92 @@ async def sim_aplicar_parametro(req: Request):
     return {'ok': True, 'entrada': entry}
 
 
+# ------------------------------------------------------------------ libro: revisión, propagación, Anexo 7, trazabilidad
+def lib():
+    if LIB is None:
+        raise HTTPException(503, 'Espacio de trabajo no inicializado')
+    return LIB
+
+
+def _lanzar(fn, *args):
+    try:
+        fn(*args)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(409 if isinstance(e, RuntimeError) else 400, str(e))
+    return {'ok': True}
+
+
+async def _body(req):
+    return (await req.json()) if (await req.body()) else {}
+
+
+@app.get('/api/libro/estado')
+def libro_estado():
+    L = lib()
+    return {'tarea': L.estado(), 'fuentes': L.fuentes(), 'base': L.base_info(),
+            'candidatos_base': L.candidatos_base(), 'anexos': L.anexos(), 'maestro': 'IND'}
+
+
+@app.get('/api/libro/resultado/{nombre}')
+def libro_resultado(nombre: str):
+    if nombre not in ('revision', 'propagacion', 'anexo', 'trazabilidad'):
+        raise HTTPException(404, 'Resultado desconocido')
+    return {'resultado': lib().cargar(nombre)}
+
+
+@app.post('/api/libro/revisar')
+async def libro_revisar(req: Request):
+    return _lanzar(lib().revisar, (await _body(req)).get('fuente'))
+
+
+@app.post('/api/libro/base')
+async def libro_base(req: Request):
+    return _lanzar(lib().fijar_base, (await _body(req)).get('ruta'))
+
+
+@app.post('/api/libro/propagar/revisar')
+async def libro_propagar_revisar(req: Request):
+    return _lanzar(lib().detectar, await _body(req))
+
+
+@app.post('/api/libro/propagar/registrar')
+async def libro_propagar_registrar(req: Request):
+    b = await _body(req)
+    need_ready()
+    try:
+        r = lib().registrar_propagacion(b.get('destinos'))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {'ok': True, **r}
+
+
+@app.post('/api/libro/anexo')
+async def libro_anexo(req: Request):
+    return _lanzar(lib().generar_anexo, await _body(req))
+
+
+@app.post('/api/libro/trazabilidad')
+async def libro_trazabilidad(req: Request):
+    return _lanzar(lib().trazar, (await _body(req)).get('fuente'))
+
+
+@app.get('/api/descargar')
+def descargar(ruta: str):
+    """Descarga un archivo generado (solo dentro de workspace/salida)."""
+    w = ws()
+    p = os.path.realpath(ruta)
+    base = os.path.realpath(w.out_dir)
+    if not p.startswith(base + os.sep) or not os.path.isfile(p) or not p.lower().endswith('.xlsx'):
+        raise HTTPException(404, 'Archivo no disponible')
+    return FileResponse(p, filename=os.path.basename(p),
+                        media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
 def run(workspace, host='127.0.0.1', port=8765, open_browser=True):
-    global WS, SIM
+    global WS, SIM, LIB
     WS = Workspace(workspace)
     SIM = Simulador(WS)
+    LIB = Libro(WS)
     WS.start_index()
     if open_browser:
         threading.Timer(1.5, lambda: webbrowser.open(f'http://{host}:{port}/')).start()

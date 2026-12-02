@@ -128,20 +128,16 @@ def trazar(cod, path):
     return res, det
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--mdc-dir', required=True)
-    ap.add_argument('--salida', default='trazabilidad.xlsx')
-    ap.add_argument('--mdc', help='solo estos escenarios (p. ej. IND,B13)')
-    a = ap.parse_args()
-    files = buscar(a.mdc_dir)
-    R, D = [], []
-    for cod in BLOQUE:
-        if a.mdc and cod not in a.mdc.split(','):
-            continue
-        print(f'trazando {cod}…', flush=True)
-        r, d = trazar(cod, files[cod])
-        R += r; D += d
+RESUMEN_CAB = ['MdC', 'Hoja Anexo', 'Fila', 'Alcance', 'ID', 'Perfil / concepto', 'Servicio', 'Fee A1 (Anexo/MdC)',
+               'PRICING fila', 'Unidades (W)', 'Precio mensual directo (D)', 'Distribuido del servicio (E)',
+               'Precio mensual total (F)', 'Año 1 por unidad (X)', 'Control H = X']
+DETALLE_CAB = ['MdC', 'Hoja Anexo', 'Fila', 'ID', 'Perfil / concepto', 'Aporte', 'PRICING fila detalle', 'LS',
+               'Fila LS', 'Fila Dimensionamiento', 'Servicio (Dim C)', 'Perfil (Dim E)', 'FTE (Dim F)',
+               'Tipo (Dim G)', 'Salario (Dim I)', 'Costo perfil 5 años (G)', '% del LS (I)',
+               'Precio mensual perfil (K)', 'FTE (M)']
+
+
+def escribir_reporte(R, D, salida):
     wb = openpyxl.Workbook(); wb.remove(wb.active)
 
     def hoja(n, cab, filas, anchos, fmt):
@@ -160,18 +156,28 @@ def main():
             ws.column_dimensions[get_column_letter(i)].width = w
         ws.freeze_panes = 'F2'; ws.auto_filter.ref = ws.dimensions
     num = '#,##0.00'
-    hoja('Resumen', ['MdC', 'Hoja Anexo', 'Fila', 'Alcance', 'ID', 'Perfil / concepto', 'Servicio', 'Fee A1 (Anexo/MdC)',
-                     'PRICING fila', 'Unidades (W)', 'Precio mensual directo (D)', 'Distribuido del servicio (E)',
-                     'Precio mensual total (F)', 'Año 1 por unidad (X)', 'Control H = X'], R,
-         [6, 16, 5, 7, 10, 40, 18, 14, 8, 10, 14, 14, 14, 14, 9],
+    hoja('Resumen', RESUMEN_CAB, R, [6, 16, 5, 7, 10, 40, 18, 14, 8, 10, 14, 14, 14, 14, 9],
          {'H': num, 'J': '0.00', 'K': num, 'L': num, 'M': num, 'N': num})
-    hoja('Detalle', ['MdC', 'Hoja Anexo', 'Fila', 'ID', 'Perfil / concepto', 'Aporte', 'PRICING fila detalle', 'LS',
-                     'Fila LS', 'Fila Dimensionamiento', 'Servicio (Dim C)', 'Perfil (Dim E)', 'FTE (Dim F)',
-                     'Tipo (Dim G)', 'Salario (Dim I)', 'Costo perfil 5 años (G)', '% del LS (I)',
-                     'Precio mensual perfil (K)', 'FTE (M)'], D,
-         [6, 16, 5, 10, 34, 20, 9, 6, 7, 10, 16, 36, 8, 8, 10, 14, 8, 14, 7],
+    hoja('Detalle', DETALLE_CAB, D, [6, 16, 5, 10, 34, 20, 9, 6, 7, 10, 16, 36, 8, 8, 10, 14, 8, 14, 7],
          {'O': num, 'P': num, 'Q': '0.0%', 'R': num, 'M': '0.00', 'S': '0.00'})
-    wb.save(a.salida)
+    wb.save(salida)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--mdc-dir', required=True)
+    ap.add_argument('--salida', default='trazabilidad.xlsx')
+    ap.add_argument('--mdc', help='solo estos escenarios (p. ej. IND,B13)')
+    a = ap.parse_args()
+    files = buscar(a.mdc_dir)
+    R, D = [], []
+    for cod in BLOQUE:
+        if a.mdc and cod not in a.mdc.split(','):
+            continue
+        print(f'trazando {cod}…', flush=True)
+        r, d = trazar(cod, files[cod])
+        R += r; D += d
+    escribir_reporte(R, D, a.salida)
     malos = [x for x in R if x[-1] != 'OK']
     print(f'Líneas del Anexo trazadas: {len(R)} · filas de detalle: {len(D)} · controles a revisar: {len(malos)}')
     for x in malos[:10]:

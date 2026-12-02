@@ -30,7 +30,7 @@ ALCANCE_LS = {  # LS que cotiza cada escenario (igual que la hoja Resumen del Md
 }
 MODALIDADES = [  # (id, título, hoja del anexo, código de MdC dueño, filtro de "ID alcance")
     ('T123', 'Integral · 05_Integral', '05_Integral', 'T123', None),
-    ('IND', 'Servicios · 02_Servicios', '02_Servicios', 'IND_1', None),
+    ('IND', 'Servicios · 02_Servicios', '02_Servicios', 'IND', None),
     ('BLQ', 'Bloques · 03_Bloques', '03_Bloques', 'BLQ', None),
     ('B12', 'B12 · End User + Canales', '04_Combinaciones', 'B12', 'B12'),
     ('B13', 'B13 · End User + Infra', '04_Combinaciones', 'B13', 'B13'),
@@ -44,9 +44,9 @@ DEFAULT_PARAMS = [
     {'id': 'horas_mdc', 'label': 'Horas/año del MdC (COUNTRY DATA!C12)', 'tipo': 'celda', 'sheet': 'COUNTRY DATA', 'cells': ['C12'],
      'nota': 'Horas anuales del recurso local en el MdC. Requiere recalcular.'},
     {'id': 'sec_he', 'label': 'Security año 5 · horas extra (Costos Relacionados!P170)', 'tipo': 'celda', 'sheet': 'Costos Relacionados', 'cells': ['P170'],
-     'nota': 'IND_1 tiene 0; el resto 60. Requiere recalcular.'},
+     'nota': 'Ver1.0: IND_1 tenía 0 y el resto 60. Requiere recalcular.'},
     {'id': 'sec_mov', 'label': 'Security año 5 · movilidad (Costos Relacionados!P171)', 'tipo': 'celda', 'sheet': 'Costos Relacionados', 'cells': ['P171'],
-     'nota': 'IND_1 tiene 0; el resto 10. Requiere recalcular.'},
+     'nota': 'Ver1.0: IND_1 tenía 0 y el resto 10. Requiere recalcular.'},
     {'id': 'tc', 'label': 'Tipo de cambio EUR/PEN (DATA INPUT!D8)', 'tipo': 'celda', 'sheet': 'DATA INPUT', 'cells': ['D8'],
      'nota': 'Afecta conversiones EUR. Requiere recalcular.'},
 ]

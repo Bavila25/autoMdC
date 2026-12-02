@@ -13,6 +13,9 @@
     <button data-view="hoja" class="view on">Hojas</button>
     <button data-view="panel" class="view">Panel</button>
     <button data-view="sim" class="view">Simulador</button>
+    <button data-view="libro" class="view" title="Revisión del libro, vínculos entre MdC y propagación desde el Independiente">Libro</button>
+    <button data-view="anexo" class="view" title="Generar el Anexo 7 desde los 6 MdC">Anexo 7</button>
+    <button data-view="traz" class="view" title="De cada precio del Anexo hasta Dimensionamiento">Trazabilidad</button>
     <button data-view="archivos" class="view" title="Subir, reemplazar o retirar los xlsx del espacio de trabajo">Archivos</button>
   </div>
   <div class="spacer"></div>
@@ -67,6 +70,10 @@
 <section id="panelView" hidden></section>
 <section id="simView" hidden></section>
 <section id="archivosView" hidden></section>
+<section id="libroView" class="pview" hidden></section>
+<section id="anexoView" class="pview" hidden></section>
+<section id="trazView" class="pview" hidden></section>
+<div id="syncbar" hidden></div>
 
 <div id="loading">
   <div class="card">
@@ -81,5 +88,6 @@
 <script src="/static/app.js"></script>
 <script src="/static/sim.js"></script>
 <script src="/static/archivos.js"></script>
+<script src="/static/libro.js"></script>
 </body>
 </html>

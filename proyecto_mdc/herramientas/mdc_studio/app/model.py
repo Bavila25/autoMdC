@@ -28,9 +28,8 @@ from . import xlsx_io
 from .xlsx_io import is_formula, split_addr
 
 KNOWN = [  # patrón en nombre de archivo -> código, nombre, color
-    (r'independiente_mg', 'IND_MG25', 'Independiente margen 25%', '#0ea5e9'),
-    (r'independiente_1', 'IND_1', 'Independiente (_1)', '#2563eb'),
-    (r'independiente', 'IND', 'Independiente', '#0891b2'),
+    (r'independiente_1', 'IND_1', 'Independiente (_1, Ver1.0)', '#2563eb'),
+    (r'independiente', 'IND', 'Independiente (maestro)', '#0891b2'),
     (r'bloques', 'BLQ', 'Bloques M01·M02·M03', '#7c3aed'),
     (r'endusercanales', 'B12', 'End User + Canales', '#db2777'),
     (r'enduserinfra', 'B13', 'End User + Infra', '#ea580c'),
@@ -147,6 +146,12 @@ class Workspace:
         self._unified = OrderedDict()
         self._raw_mem = OrderedDict()
         self.journal = self._load_json('journal.json', [])
+        if any(c['code'] == 'IND_MG25' for e in self.journal for c in e['cells']):
+            for e in self.journal:
+                for c in e['cells']:
+                    if c['code'] == 'IND_MG25':
+                        c['code'] = 'IND'
+            self._save_json('journal.json', self.journal)
         self.versions = self._load_json('versiones.json', [])
         self.indicators = self._load_json('indicadores.json', None)
         if self.indicators is None:
@@ -175,6 +180,9 @@ class Workspace:
     # ------------------------------------------------------------------ descubrimiento
     def discover(self):
         cfg = {m['file']: m for m in self._load_json('mdcs.json', [])}
+        for m in cfg.values():   # el Independiente se llama IND (antes IND_MG25 para la versión Mg25)
+            if m.get('code') == 'IND_MG25':
+                m['code'], m['name'] = 'IND', 'Independiente (maestro)'
         files = sorted(f for f in os.listdir(self.orig_dir)
                        if f.lower().endswith(('.xlsx', '.xlsm')) and not f.startswith('~$'))
         mdcs, others, used = [], [], set()
@@ -204,7 +212,7 @@ class Workspace:
             used.add(m['code'])
             m['path'] = path
             mdcs.append(m)
-        display = ['IND_1', 'IND', 'IND_MG25', 'BLQ', 'B12', 'B13', 'B23', 'T123']
+        display = ['IND', 'IND_1', 'BLQ', 'B12', 'B13', 'B23', 'T123']
         order = {c: i for i, c in enumerate(display)}
         mdcs.sort(key=lambda m: (order.get(m['code'], 99), m['code']))
         self.mdcs, self.others = mdcs, others

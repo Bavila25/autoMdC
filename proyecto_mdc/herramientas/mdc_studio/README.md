@@ -26,8 +26,8 @@ También puede copiarlos a mano en `workspace/originales/` y reiniciar. La app r
 
 | Archivo contiene     | Código | Escenario                         |
 |----------------------|--------|-----------------------------------|
-| `Independiente_1`    | IND_1  | Independiente (horas 1.975,24)    |
-| `Independiente`      | IND    | Independiente (horas 1.915/2.232) |
+| `Independiente`      | IND    | Independiente (maestro)           |
+| `Independiente_1`    | IND_1  | Independiente Ver1.0 (histórico)  |
 | `Bloques`            | BLQ    | Bloques M01·M02·M03               |
 | `EndUserCanales`     | B12    | End User + Canales                |
 | `EnduserInfra`       | B13    | End User + Infra                  |
@@ -113,11 +113,42 @@ Pestaña **Simulador**: el operador cambia el margen y ve al instante cómo qued
   - Al abrir en Excel, el libro se recalcula completo.
 - **Recalcular** (requiere LibreOffice) recalcula la última versión guardada y actualiza los valores de la app. Así se ve el efecto en precios sin salir de la app (≈2 min por MdC, 3 en paralelo, corre en segundo plano). Se verificó que LibreOffice reproduce exactamente los precios de Excel en estos MdC.
 
-## 8. Notas del modelo
+## 8. El libro: IND maestro, Anexo 7 y trazabilidad (v1)
+
+Las vistas **Libro**, **Anexo 7** y **Trazabilidad** corren las herramientas de `herramientas/` (las mismas CLI, importadas)
+en segundo plano. Cada una elige su **fuente**: los *Originales* (lo que subió) o una *versión guardada y recalculada*.
+Los reportes xlsx quedan en `workspace/salida/<tarea>_<fecha>/` y se descargan desde la vista.
+
+**Libro** (paso 1 del flujo: editar el IND y replicar MdC por MdC)
+1. *¿Está consistente el libro?*: parámetros comunes (margen, horas, IPC, IA), filas donde 1 MdC se aparta de los otros 5,
+   atípicos del motor y vínculos rotos o a otra versión. Cada celda tiene enlace a la grilla con ese MdC activo.
+2. *¿Qué se mueve si edito el IND?*: vínculos externos resueltos por nombre de archivo, con su efecto en precios
+   (sí / no / revisar). Dice qué MdC siguen al IND por vínculo y cuáles hay que propagar.
+3. *Propagar cambios del IND*:
+   - **a. Línea base**: cómo estaba el IND antes de editarlo. Al subir un IND nuevo en *Archivos*, el anterior queda en
+     *retirados* y se puede elegir como base.
+   - **b. Revisar**: cada celda que cambió en el IND se clasifica por destino: *se propaga* (el destino estaba igual al IND),
+     *conflicto* (valor propio del escenario), *ya estaba igual* o *fila corrida T123* (fuera de alcance).
+   - **c. Registrar**: las celdas *se propaga* pasan al **Registro** (una entrada por MdC y hoja, reversibles).
+     Luego *Guardar versión* → *Recalcular* y usar esa versión como fuente del Anexo.
+
+**Aviso de sincronía**: si edita en la grilla una celda del IND que estaba igual en otros MdC (y no los incluyó en
+«Editar en»), la app ofrece «Propagar a …». No se ofrece en hojas del Anexo, Hoja1..3 ni fórmulas con vínculo externo.
+
+**Anexo 7** (paso 2): elige el Anexo base (subido en *Archivos*), la fuente y qué hacer con los deflactores negativos
+(*informar* o *llevar a 0%* con la cadena J/L/N/P rehecha: decisión comercial). *Revisar* no escribe; *Generar* escribe una
+copia con su registro `_cambios.xlsx`. Muestra chequeos del libro, cambios, la **guardia de deflactores** (filas que bloquean
+«Completo» en rojo) y, con LibreOffice, la **verificación**: errores, columna G y alcances «Completo» de `01_Cobertura`.
+
+**Trazabilidad** (paso 3): cada línea del Anexo → fila de PRICING → filas de detalle → LS → fila de Dimensionamiento
+(perfil, FTE, tipo, salario), con control Fee A1 = PRICING. Clic en una línea muestra la cadena; los enlaces abren la celda.
+
+## 9. Notas del modelo
 
 - El **margen** que usan los precios es `DASHBOARD!C9:C18` (una celda por LS: LS1 = C9 … LS10 = C18).
   - En los MdC originales, `DASHBOARD!D6` («Insert Margin here») no alimenta los precios.
   - El MdC Mg25 lo conectó (`C9 = =D6`), y el simulador usa esa misma convención.
 - Las celdas con fórmula matricial ({=...}) no se pueden editar desde la app; edítelas en Excel.
-- Si cambia un xlsx de `originales`, reinicie la app: se reindexa solo ese archivo.
+- Si cambia un xlsx (vista *Archivos* o a mano en `originales` + reiniciar), se reindexa solo ese archivo.
   El registro de cambios se mantiene y se aplica por dirección de celda, así que revíselo si cambió la estructura del archivo.
+- El Independiente se identifica como **IND** (maestro). Los espacios de trabajo que lo tenían como `IND_MG25` se migran solos.

@@ -14,9 +14,9 @@ async function renderSim(reload = true) {
   if (reload || !SIM.ctx) {
     box.innerHTML = '<div class="empty" style="padding:20px">Cargando simulador…</div>';
     SIM.ctx = await api('/api/sim/contexto');
-    const ref = simM(SIM.ctx.mdcs.find(m => m.code === 'IND_1') ? 'IND_1' : SIM.ctx.mdcs[0].code);
+    const ref = simM((SIM.ctx.mdcs.find(m => m.code === 'IND') || SIM.ctx.mdcs.find(m => m.code === 'IND_1') || SIM.ctx.mdcs[0]).code);
     if (SIM.margen == null) SIM.margen = ref.ls[0].margen ?? 0.23;
-    if (!SIM.indSel) SIM.indSel = SIM.ctx.mdcs.find(m => m.code === 'IND_1') ? 'IND_1' : SIM.ctx.mdcs[0].code;
+    if (!SIM.indSel) SIM.indSel = (SIM.ctx.mdcs.find(m => m.code === 'IND') || SIM.ctx.mdcs.find(m => m.code === 'IND_1') || SIM.ctx.mdcs[0]).code;
     if (!SIM.ctx.mdcs.find(m => m.code === SIM.anioCode)) SIM.anioCode = SIM.ctx.mdcs[0].code;
   }
   box.innerHTML = layoutSim();

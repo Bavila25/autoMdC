@@ -57,6 +57,10 @@ DEFLACTORES_VALIDADOS = 'IKM'  # los que revisa la columna R de la plantilla
 TOL = 1e-12
 
 
+class ErrorAnexo(ValueError):
+    """El libro o el Anexo no permiten generar (p. ej. filas que no calzan)."""
+
+
 def es_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -74,7 +78,7 @@ def recalcular_lo(path):
         if not soffice and os.path.exists(p):
             soffice = p
     if not soffice:
-        print('  [verificar] LibreOffice no encontrado; se omite la verificación'); return None
+        return None
     tmp = tempfile.mkdtemp(prefix='anexo_lo_')
     prof = os.path.join(tmp, 'perfil'); os.makedirs(os.path.join(prof, 'user'))
     with open(os.path.join(prof, 'user', 'registrymodifications.xcu'), 'w', encoding='utf-8') as fh:
@@ -90,11 +94,11 @@ def recalcular_lo(path):
     return res if os.path.exists(res) else None
 
 
-def verificar(path):
-    """Revisa la salida recalculada: errores, 01_Cobertura, columna G = 08_Dotacion!H."""
+def verificar_datos(path, log=print):
+    """Recalcula la salida con LibreOffice y devuelve errores, columna G y 01_Cobertura (None sin LibreOffice)."""
     rec = recalcular_lo(path)
     if not rec:
-        return
+        return None
     wb = openpyxl.load_workbook(rec, data_only=True)
     errores = [(ws.title, c.coordinate, c.value) for ws in wb for row in ws.iter_rows() for c in row
                if isinstance(c.value, str) and c.value.startswith('#') and c.value[1:2].isupper()]
@@ -110,10 +114,19 @@ def verificar(path):
     cob = wb['01_Cobertura']
     estados = [(cob[f'A{r}'].value, cob[f'G{r}'].value, cob[f'F{r}'].value, cob[f'H{r}'].value)
                for r in range(13, 34) if cob[f'A{r}'].value]
+    return {'errores': errores, 'g_mal': g_mal, 'estados': estados,
+            'pendientes': [e for e in estados if e[3] != 'Completo']}
+
+
+def verificar(path):
+    """Revisa la salida recalculada: errores, 01_Cobertura, columna G = 08_Dotacion!H."""
+    v = verificar_datos(path)
+    if v is None:
+        print('  [verificar] LibreOffice no encontrado; se omite la verificación'); return
+    errores, g_mal, estados, pend = v['errores'], v['g_mal'], v['estados'], v['pendientes']
     print('\nVerificación (recalculado con LibreOffice):')
     print(f'  errores (#…): {len(errores)}' + (f'  ej.: {errores[:5]}' if errores else ''))
     print(f'  columna G distinta de 08_Dotacion!H: {len(g_mal)}' + (f'  ej.: {g_mal[:5]}' if g_mal else ''))
-    pend = [e for e in estados if e[3] != 'Completo']
     print(f'  01_Cobertura: {len(estados) - len(pend)} de {len(estados)} alcances "Completo"')
     for e in pend:
         print(f'     {e[0]:5} {e[1]}/{e[2]} líneas OK → {e[3]}')
@@ -127,7 +140,7 @@ def buscar_mdc(carpeta):
         if cod == 'B12':
             hit = [f for f in hit if 'Combinaci' in f]
         if len(hit) != 1:
-            sys.exit(f'[ERROR] {cod}: se esperaba 1 archivo con "{pat}", hay {len(hit)}: {hit}')
+            raise ErrorAnexo(f'{cod}: se esperaba 1 archivo con "{pat}", hay {len(hit)}: {hit}')
         res[cod] = hit[0]
     return res
 
@@ -148,38 +161,19 @@ def leer(path, hojas, data_only):
     return out
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--mdc-dir', required=True)
-    ap.add_argument('--anexo', required=True, help='Anexo base (se copia, no se modifica)')
-    ap.add_argument('--salida', help='Anexo nuevo (.xlsx)')
-    ap.add_argument('--solo-revisar', action='store_true', help='solo chequeos y diferencias, sin escribir')
-    ap.add_argument('--deflactor-negativo', choices=['informar', 'cero'], default='informar',
-                    help='informar (default) o llevar a 0%% los deflactores negativos y recalcular la '
-                         'cadena de fees J=H(1-I), L=J(1-K), N=L(1-M), P=N(1-O). Es decisión comercial: '
-                         'baja el precio de los años siguientes respecto del MdC.')
-    ap.add_argument('--verificar', action='store_true',
-                    help='recalcula la salida con LibreOffice y revisa errores, 01_Cobertura y dotación')
-    a = ap.parse_args()
-    if not a.solo_revisar and not a.salida:
-        ap.error('--salida es obligatorio salvo con --solo-revisar')
-
-    files = buscar_mdc(a.mdc_dir)
-    print('MdC detectados:')
-    for c, f in files.items():
-        print(f'  {c:5} {os.path.basename(f)}')
-
+def generar(files, anexo, salida=None, deflactor_negativo='informar', log=print):
+    """Arma el Anexo 7. files = {código: ruta de cada MdC}. Si salida es None solo revisa.
+    Devuelve {'chequeos', 'avisos', 'log', 'negativos', 'edits', 'salida', 'registro'}.
+    ErrorAnexo si las filas de un bloque no calzan entre el Anexo y su MdC."""
     hojas_mdc = ['DASHBOARD', 'PARAMETERS', 'CALCULA_TASA3', 'COUNTRY DATA', 'Costos Relacionados'] + HOJAS_PRECIO
     V, F = {}, {}
     for c, f in files.items():
-        print(f'  leyendo {c}…', flush=True)
+        log(f'  leyendo {c}…')
         V[c] = leer(f, hojas_mdc, True)
         F[c] = leer(f, ['Costos Relacionados', 'PARAMETERS'], False)
 
     # ---------- 1. Chequeos del libro ----------
-    avisos = []
-    print('\nChequeos del libro:')
-    print(f'  {"MdC":5} {"margen C9:C18":15} {"horas AE15":>10} {"IPC L229:N229":22} IA (Costos Relacionados!D2)')
+    avisos, chequeos = [], []
     ref = None
     for c in MDC:
         dash, par = V[c]['DASHBOARD'], V[c]['PARAMETERS']
@@ -189,8 +183,7 @@ def main():
         ia = F[c].get('Costos Relacionados', {}).get('D2', '(sin interruptor → incluye IA)')
         ext = [x for x in 'LMN' if isinstance(F[c]['PARAMETERS'].get(f'{x}229'), str)
                and '[' in F[c]['PARAMETERS'].get(f'{x}229')]
-        print(f'  {c:5} {str(marg):15} {horas!s:>10} {str(ipc):22} {ia}'
-              + (f'   (IPC vinculado a otro libro en {ext})' if ext else ''))
+        chequeos.append({'mdc': c, 'margen': marg, 'horas': horas, 'ipc': ipc, 'ia': ia, 'ipc_vinculado': ext})
         firma = (tuple(marg), horas, tuple(ipc), 'Sin IA' if ia == 'Sin IA' else 'Con IA')
         if ref is None:
             ref = firma
@@ -200,14 +193,13 @@ def main():
                           f'({", ".join(f"{n}={x} vs {y}" for n, x, y in zip(("margen", "horas", "IPC", "IA"), firma, ref) if x != y)})')
 
     # ---------- 2. Anexo base ----------
-    af = openpyxl.load_workbook(a.anexo)
-    av = openpyxl.load_workbook(a.anexo, data_only=True)
-    edits, log = {}, []
+    af = openpyxl.load_workbook(anexo)
+    edits, reg = {}, []
 
     def editar(hoja, celda, nuevo, motivo, cod=''):
         viejo = af[hoja][celda].value
         edits.setdefault(hoja, {})[celda] = nuevo
-        log.append((hoja, cod, celda, af[hoja][f'D{celda[1:]}'].value if hoja != '08_Dotacion'
+        reg.append((hoja, cod, celda, af[hoja][f'D{celda[1:]}'].value if hoja != '08_Dotacion'
                     else af[hoja][f'A{celda[1:]}'].value, viejo, nuevo, motivo))
 
     # ---------- 3. Precios H:P ----------
@@ -215,8 +207,8 @@ def main():
         src = V[cod][hoja]
         for r in range(r0, r1 + 1):
             if (af[hoja][f'A{r}'].value, af[hoja][f'D{r}'].value) != (src.get(f'A{r}'), src.get(f'D{r}')):
-                sys.exit(f'[ERROR] {cod} {hoja} fila {r}: A/D del Anexo {af[hoja][f"A{r}"].value}/'
-                         f'{af[hoja][f"D{r}"].value} ≠ MdC {src.get(f"A{r}")}/{src.get(f"D{r}")}')
+                raise ErrorAnexo(f'{cod} {hoja} fila {r}: A/D del Anexo {af[hoja][f"A{r}"].value}/'
+                                 f'{af[hoja][f"D{r}"].value} ≠ MdC {src.get(f"A{r}")}/{src.get(f"D{r}")}')
             for col in COLS:
                 cel = f'{col}{r}'
                 viejo, nuevo = af[hoja][cel].value, src.get(cel)
@@ -265,7 +257,7 @@ def main():
                 continue
             bloquea = any(c in DEFLACTORES_VALIDADOS for c in malos)
             negativos.append((hoja, cod, r, af[hoja][f'D{r}'].value, ''.join(malos), bloquea))
-            if a.deflactor_negativo == 'cero':
+            if deflactor_negativo == 'cero':
                 # cadena de dependientes: cada fee depende del anterior y de su deflactor
                 fee = src[f'H{r}']
                 for d_col, f_col in (('I', 'J'), ('K', 'L'), ('M', 'N'), ('O', 'P')):
@@ -278,8 +270,74 @@ def main():
                         if not igual_num(src.get(f'{col}{r}'), val):
                             editar(hoja, f'{col}{r}', val, 'deflactor negativo → 0% (cadena)', cod)
 
+    out = {'chequeos': chequeos, 'avisos': avisos, 'log': reg, 'negativos': negativos, 'edits': edits,
+           'salida': None, 'registro': None}
+    if salida:
+        write_package(anexo, salida, edits, {})
+        out['salida'] = salida
+        out['registro'] = escribir_registro(salida, reg, negativos, avisos)
+    return out
+
+
+def escribir_registro(salida, reg, negativos, avisos):
+    path = os.path.splitext(salida)[0] + '_cambios.xlsx'
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'Cambios'
+    ws.append(['Hoja', 'MdC', 'Celda', 'ID', 'Antes', 'Después', 'Motivo'])
+    for x in reg:
+        ws.append(list(x))
+    ws2 = wb.create_sheet('Deflactores negativos')
+    ws2.append(['Hoja', 'MdC', 'Fila', 'ID', 'Columnas', 'Bloquea Completo'])
+    for x in negativos:
+        ws2.append(list(x))
+    ws3 = wb.create_sheet('Avisos')
+    for x in avisos:
+        ws3.append([x])
+    for s in wb:
+        for c in s[1]:
+            c.font = Font(name='Arial', bold=True, color='FFFFFF'); c.fill = PatternFill('solid', fgColor='1F4E78')
+        s.freeze_panes = 'A2'
+    wb.save(path)
+    return path
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--mdc-dir', required=True)
+    ap.add_argument('--anexo', required=True, help='Anexo base (se copia, no se modifica)')
+    ap.add_argument('--salida', help='Anexo nuevo (.xlsx)')
+    ap.add_argument('--solo-revisar', action='store_true', help='solo chequeos y diferencias, sin escribir')
+    ap.add_argument('--deflactor-negativo', choices=['informar', 'cero'], default='informar',
+                    help='informar (default) o llevar a 0%% los deflactores negativos y recalcular la '
+                         'cadena de fees J=H(1-I), L=J(1-K), N=L(1-M), P=N(1-O). Es decisión comercial: '
+                         'baja el precio de los años siguientes respecto del MdC.')
+    ap.add_argument('--verificar', action='store_true',
+                    help='recalcula la salida con LibreOffice y revisa errores, 01_Cobertura y dotación')
+    a = ap.parse_args()
+    if not a.solo_revisar and not a.salida:
+        ap.error('--salida es obligatorio salvo con --solo-revisar')
+
+    try:
+        files = buscar_mdc(a.mdc_dir)
+    except ErrorAnexo as e:
+        sys.exit(f'[ERROR] {e}')
+    print('MdC detectados:')
+    for c, f in files.items():
+        print(f'  {c:5} {os.path.basename(f)}')
+    try:
+        res = generar(files, a.anexo, None if a.solo_revisar else a.salida, a.deflactor_negativo,
+                      log=lambda m: print(m, flush=True))
+    except ErrorAnexo as e:
+        sys.exit(f'[ERROR] {e}')
+
+    print('\nChequeos del libro:')
+    print(f'  {"MdC":5} {"margen C9:C18":15} {"horas AE15":>10} {"IPC L229:N229":22} IA (Costos Relacionados!D2)')
+    for q in res['chequeos']:
+        print(f'  {q["mdc"]:5} {str(q["margen"]):15} {q["horas"]!s:>10} {str(q["ipc"]):22} {q["ia"]}'
+              + (f'   (IPC vinculado a otro libro en {q["ipc_vinculado"]})' if q['ipc_vinculado'] else ''))
+
     # ---------- Resumen ----------
     from collections import Counter
+    log, negativos, avisos = res['log'], res['negativos'], res['avisos']
     print('\nCambios propuestos:', len(log))
     for (h, m), n in sorted(Counter((x[0], x[6]) for x in log).items()):
         print(f'  {h:17} {m:20} {n}')
@@ -294,25 +352,7 @@ def main():
 
     if a.solo_revisar:
         return
-    write_package(a.anexo, a.salida, edits, {})
-    reg = os.path.splitext(a.salida)[0] + '_cambios.xlsx'
-    wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'Cambios'
-    ws.append(['Hoja', 'MdC', 'Celda', 'ID', 'Antes', 'Después', 'Motivo'])
-    for x in log:
-        ws.append(list(x))
-    ws2 = wb.create_sheet('Deflactores negativos')
-    ws2.append(['Hoja', 'MdC', 'Fila', 'ID', 'Columnas', 'Bloquea Completo'])
-    for x in negativos:
-        ws2.append(list(x))
-    ws3 = wb.create_sheet('Avisos')
-    for x in avisos:
-        ws3.append([x])
-    for s in wb:
-        for c in s[1]:
-            c.font = Font(name='Arial', bold=True, color='FFFFFF'); c.fill = PatternFill('solid', fgColor='1F4E78')
-        s.freeze_panes = 'A2'
-    wb.save(reg)
-    print(f'\nEscrito: {a.salida}\nRegistro: {reg}')
+    print(f'\nEscrito: {a.salida}\nRegistro: {res["registro"]}')
     if a.verificar:
         verificar(a.salida)
 

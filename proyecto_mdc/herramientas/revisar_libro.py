@@ -60,12 +60,20 @@ def ls_de_fila(r):
 
 
 def buscar(carpeta):
+    try:
+        return buscar_archivos(carpeta)
+    except ValueError as e:
+        sys.exit(f'[ERROR] {e}')
+
+
+def buscar_archivos(carpeta):
+    """{código: ruta} de los 6 MdC de la carpeta. ValueError si falta o sobra alguno."""
     fs = [f for f in glob.glob(os.path.join(carpeta, '*.xlsx')) if 'MdC' in os.path.basename(f)]
     out = {}
     for c, pat in MDC.items():
         hit = [f for f in fs if pat in os.path.basename(f) and (c != 'B12' or 'Combinaci' in f)]
         if len(hit) != 1:
-            sys.exit(f'[ERROR] {c}: {len(hit)} archivos con "{pat}"')
+            raise ValueError(f'{c}: {len(hit)} archivos con "{pat}"')
         out[c] = hit[0]
     return out
 
@@ -139,23 +147,8 @@ def es_externa(v):
     return isinstance(v, str) and v.startswith('=') and re.search(r'\[[^\]]+\.xl', v) is not None
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--mdc-dir', required=True)
-    ap.add_argument('--salida', default='revision_libro.xlsx')
-    a = ap.parse_args()
-    files = buscar(a.mdc_dir)
-    actuales = {os.path.basename(f) for f in files.values()}
-    ind_nombre = os.path.basename(files['IND'])
-
-    F, V, USOS = {}, {}, {}
-    for c, f in files.items():
-        print(f'leyendo {c}: {os.path.basename(f)}', flush=True)
-        V[c] = vinculos(f)
-        F[c], USOS[c] = leer_formulas(f, V[c])
-
-    # ---------- A. parámetros ----------
-    wbv = {}
+def leer_parametros(files, F):
+    """A. Parámetros comunes por MdC (valores guardados por Excel)."""
     param_rows = []
     for c, f in files.items():
         w = openpyxl.load_workbook(f, read_only=True, data_only=True)
@@ -170,6 +163,23 @@ def main():
                            ia if ia in ('Con IA', 'Sin IA') else 'sin interruptor (incluye IA)',
                            ', '.join(x for x in 'LMNOPQ' if es_externa(F[c]['PARAMETERS'].get(f'{x}229'))) or '-'])
         w.close()
+    return param_rows
+
+
+def analizar(files, log=print):
+    """Revisión completa del libro. files = {código: ruta} con los 6 códigos de MDC.
+    Devuelve dict con param_rows, atipicos, escenario, vin (y V/USOS para el grafo de vínculos)."""
+    actuales = {os.path.basename(f) for f in files.values()}
+    ind_nombre = os.path.basename(files['IND'])
+
+    F, V, USOS = {}, {}, {}
+    for c, f in files.items():
+        log(f'leyendo {c}: {os.path.basename(f)}')
+        V[c] = vinculos(f)
+        F[c], USOS[c] = leer_formulas(f, V[c])
+
+    # ---------- A. parámetros ----------
+    param_rows = leer_parametros(files, F)
 
     # ---------- B/D. atípicos ----------
     atipicos, escenario = [], []
@@ -218,8 +228,16 @@ def main():
             u = USOS[c].get(n, [])
             vin.append([c, n, nombre_archivo(dest), clasificar(dest, actuales), len(u),
                         ', '.join(u[:8]) + (' …' if len(u) > 8 else ''), dest])
+    vin_alerta = [x for x in vin if x[3] in ('ROTO / irreconocible', 'MdC de OTRA versión') and x[4] > 0]
+    return {'files': files, 'param_rows': param_rows, 'atipicos': atipicos, 'escenario': escenario,
+            'vin': vin, 'vin_alerta': vin_alerta, 'V': V, 'USOS': USOS,
+            'agrup': collections.Counter((x[0], x[3], x[4]) for x in atipicos),
+            'agrup_e': collections.Counter((x[0], x[3], x[4]) for x in escenario)}
 
-    # ---------- reporte ----------
+
+def escribir_reporte(res, salida):
+    files, atipicos, escenario, vin = res['files'], res['atipicos'], res['escenario'], res['vin']
+    agrup, agrup_e, vin_alerta = res['agrup'], res['agrup_e'], res['vin_alerta']
     wb = openpyxl.Workbook()
     def hoja(nombre, cab, filas, anchos):
         ws = wb.create_sheet(nombre)
@@ -239,35 +257,43 @@ def main():
             ws.auto_filter.ref = ws.dimensions
         return ws
     wb.remove(wb.active)
-    agrup = collections.Counter((x[0], x[3], x[4]) for x in atipicos)
-    agrup_e = collections.Counter((x[0], x[3], x[4]) for x in escenario)
-    vin_alerta = [x for x in vin if x[3] in ('ROTO / irreconocible', 'MdC de OTRA versión') and x[4] > 0]
-    res = [['Archivos'] + [os.path.basename(files[c]) for c in MDC], [],
-           ['Celdas atípicas en el motor', len(atipicos)],
-           ['Filas de escenario con un MdC distinto a los otros 5', len(escenario)],
-           ['Vínculos en uso a archivos rotos o de otra versión', len(vin_alerta)], [],
-           ['Atípicos por hoja / MdC / tipo', '', '', 'celdas']]
-    res += [[h, m, t, n] for (h, m, t), n in agrup.most_common()]
-    res += [[], ['Escenario por hoja / MdC / tipo', '', '', 'celdas']]
-    res += [[h, m, t, n] for (h, m, t), n in agrup_e.most_common()]
-    hoja('Resumen', ['Revisión del libro', ''], res, [44, 22, 26, 10, 30, 30])
+    rs = [['Archivos'] + [os.path.basename(files[c]) for c in MDC], [],
+          ['Celdas atípicas en el motor', len(atipicos)],
+          ['Filas de escenario con un MdC distinto a los otros 5', len(escenario)],
+          ['Vínculos en uso a archivos rotos o de otra versión', len(vin_alerta)], [],
+          ['Atípicos por hoja / MdC / tipo', '', '', 'celdas']]
+    rs += [[h, m, t, n] for (h, m, t), n in agrup.most_common()]
+    rs += [[], ['Escenario por hoja / MdC / tipo', '', '', 'celdas']]
+    rs += [[h, m, t, n] for (h, m, t), n in agrup_e.most_common()]
+    hoja('Resumen', ['Revisión del libro', ''], rs, [44, 22, 26, 10, 30, 30])
     hoja('Parámetros', ['MdC', 'Margen C9:C18', 'Horas AE15', 'IPC L', 'IPC M', 'IPC N', 'IPC O', 'IPC P', 'IPC Q',
-                        'IA (Costos Relacionados!D2)', 'IPC vinculado a otro libro'], param_rows,
+                        'IA (Costos Relacionados!D2)', 'IPC vinculado a otro libro'], res['param_rows'],
          [7, 14, 11, 8, 8, 8, 8, 8, 8, 28, 16])
     cab = ['Hoja', 'Fila', 'Celda', 'MdC', 'Tipo', 'Contenido en este MdC', 'Contenido en la mayoría']
     hoja('Atípicos motor', cab, sorted(atipicos, key=lambda x: (x[0], x[1], x[2], x[3])), [20, 6, 8, 6, 22, 60, 60])
     hoja('Escenario (1 vs 5)', cab, sorted(escenario, key=lambda x: (x[0], x[1], x[2])), [20, 6, 8, 6, 22, 60, 60])
     hoja('Vínculos', ['MdC', '[n]', 'Archivo destino', 'Clasificación', 'Celdas que lo usan', 'Ejemplos', 'Ruta completa'],
          vin, [6, 5, 60, 30, 10, 60, 80])
-    wb.save(a.salida)
+    wb.save(salida)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--mdc-dir', required=True)
+    ap.add_argument('--salida', default='revision_libro.xlsx')
+    a = ap.parse_args()
+    files = buscar(a.mdc_dir)
+    res = analizar(files, log=lambda m: print(m, flush=True))
+    escribir_reporte(res, a.salida)
+    agrup, agrup_e, vin_alerta = res['agrup'], res['agrup_e'], res['vin_alerta']
 
     print('\nParámetros:')
-    for p in param_rows:
+    for p in res['param_rows']:
         print('  ', p)
-    print(f'\nAtípicos motor: {len(atipicos)}')
+    print(f'\nAtípicos motor: {len(res["atipicos"])}')
     for (h, m, t), n in agrup.most_common(25):
         print(f'   {h:28} {m:5} {t:24} {n}')
-    print(f'Escenario (1 vs 5): {len(escenario)}')
+    print(f'Escenario (1 vs 5): {len(res["escenario"])}')
     for (h, m, t), n in agrup_e.most_common(25):
         print(f'   {h:28} {m:5} {t:24} {n}')
     print(f'Vínculos en uso rotos / otra versión: {len(vin_alerta)}')

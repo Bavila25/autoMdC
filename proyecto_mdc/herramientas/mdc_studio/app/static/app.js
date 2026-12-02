@@ -106,10 +106,8 @@ async function pollJobs() {
 async function refreshAll() {
   const e = await loadEstado();
   S.sheets = e.hojas; renderTabs();
-  if (S.view === 'panel') renderPanel();
-  else if (S.view === 'sim') renderSim();
-  else if (S.view === 'archivos') renderArchivos();
-  else await openSheet(S.sheet, true);
+  if (S.view === 'hoja') await openSheet(S.sheet, true);
+  else renderView(S.view);
 }
 
 /* ---------------------------------------------------------------- chips de MdC */
@@ -135,7 +133,7 @@ function renderChips() {
 function setActive(code) {
   S.active = code; renderChips();
   S.blocks.clear();
-  if (S.view === 'panel') renderPanel(); else if (S.view === 'sim') paintSim(); else if (S.view === 'archivos') renderArchivos(); else { renderGrid(); selectCell(S.sel.vr, S.sel.c, false); }
+  if (S.view === 'sim') paintSim(); else if (S.view !== 'hoja') renderView(S.view); else { renderGrid(); selectCell(S.sel.vr, S.sel.c, false); }
 }
 $('#scopeAll').onclick = () => { S.scope = new Set(S.codes); renderChips(); };
 $('#scopeActive').onclick = () => { S.scope = new Set([S.active]); renderChips(); };
@@ -395,6 +393,7 @@ async function commit(cambios, label = '') {
     const n = r.entrada.cells.length;
     toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${[...new Set(r.entrada.cells.map(c => c.code))].join(', ')}`);
     await afterEdit();
+    if (r.sincronia && r.sincronia.length) mostrarSincronia(S.sheet, r.sincronia);
   } catch (e) { toast(e.message, true); }
 }
 async function afterEdit() {
@@ -521,10 +520,14 @@ document.querySelectorAll('.views button').forEach(b => b.onclick = () => setVie
 function setView(v) {
   S.view = v;
   document.querySelectorAll('.views button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
-  $('#hojaView').hidden = v !== 'hoja'; $('#panelView').hidden = v !== 'panel'; $('#simView').hidden = v !== 'sim';
-  $('#archivosView').hidden = v !== 'archivos';
+  for (const k of ['hoja', 'panel', 'sim', 'archivos', 'libro', 'anexo', 'traz']) $(`#${k}View`).hidden = v !== k;
   $('#hojaView').style.display = v === 'hoja' ? 'flex' : 'none';
-  if (v === 'panel') renderPanel(); else if (v === 'sim') renderSim(); else if (v === 'archivos') renderArchivos(); else { renderGrid(); }
+  renderView(v);
+}
+function renderView(v) {
+  if (v === 'panel') renderPanel(); else if (v === 'sim') renderSim(); else if (v === 'archivos') renderArchivos();
+  else if (v === 'libro') renderLibro(); else if (v === 'anexo') renderAnexo(); else if (v === 'traz') renderTraz();
+  else { renderGrid(); }
 }
 $('#btnRegistro').onclick = async () => { setView('panel'); setTimeout(() => $('#registro')?.scrollIntoView({ behavior: 'smooth' }), 300); };
 $('#btnGuardar').onclick = async () => {
@@ -671,7 +674,8 @@ async function renderPanel() {
     toast(`Registradas ${r.entrada ? r.entrada.cells.length : 0} celdas para ${code}`); await refreshAll();
   });
 }
-async function openAt(sheet, addr) {
+async function openAt(sheet, addr, code) {
+  if (code && S.codes.includes(code) && code !== S.active) setActive(code);
   setView('hoja');
   if (S.sheet !== sheet) await openSheet(sheet);
   goTo(addr);
