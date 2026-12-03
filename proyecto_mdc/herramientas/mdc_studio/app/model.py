@@ -28,9 +28,8 @@ from . import xlsx_io
 from .xlsx_io import is_formula, split_addr
 
 KNOWN = [  # patrón en nombre de archivo -> código, nombre, color
-    (r'independiente_mg', 'IND_MG25', 'Independiente margen 25%', '#0ea5e9'),
-    (r'independiente_1', 'IND_1', 'Independiente (_1)', '#2563eb'),
-    (r'independiente', 'IND', 'Independiente', '#0891b2'),
+    (r'independiente1', 'IND_1', 'Independiente (_1, Ver1.0)', '#2563eb'),
+    (r'independiente', 'IND', 'Independiente (maestro)', '#0891b2'),
     (r'bloques', 'BLQ', 'Bloques M01·M02·M03', '#7c3aed'),
     (r'endusercanales', 'B12', 'End User + Canales', '#db2777'),
     (r'enduserinfra', 'B13', 'End User + Infra', '#ea580c'),
@@ -56,6 +55,15 @@ DEFAULT_INDICATORS = [
 DEFAULT_TARIFFS = {'sheet': '02_Servicios', 'first_row': 8, 'last_row': 42,
                    'id_col': 'D', 'label_col': 'E', 'value_col': 'H',
                    'title': 'Fee unitario A1 (PEN) por perfil · 02_Servicios'}
+
+
+def norm_nombre(nombre):
+    """Nombre de archivo para reconocer el escenario: sin tildes, en minúsculas y solo letras y números.
+    «Combinación_EndUser+Canales» → «combinacionendusercanales»."""
+    import unicodedata
+    t = unicodedata.normalize('NFKD', str(nombre))
+    t = ''.join(ch for ch in t if not unicodedata.combining(ch))
+    return re.sub(r'[^a-z0-9]', '', t.lower())
 
 
 def now_iso():
@@ -147,6 +155,12 @@ class Workspace:
         self._unified = OrderedDict()
         self._raw_mem = OrderedDict()
         self.journal = self._load_json('journal.json', [])
+        if any(c['code'] == 'IND_MG25' for e in self.journal for c in e['cells']):
+            for e in self.journal:
+                for c in e['cells']:
+                    if c['code'] == 'IND_MG25':
+                        c['code'] = 'IND'
+            self._save_json('journal.json', self.journal)
         self.versions = self._load_json('versiones.json', [])
         self.indicators = self._load_json('indicadores.json', None)
         if self.indicators is None:
@@ -175,6 +189,9 @@ class Workspace:
     # ------------------------------------------------------------------ descubrimiento
     def discover(self):
         cfg = {m['file']: m for m in self._load_json('mdcs.json', [])}
+        for m in cfg.values():   # el Independiente se llama IND (antes IND_MG25 para la versión Mg25)
+            if m.get('code') == 'IND_MG25':
+                m['code'], m['name'] = 'IND', 'Independiente (maestro)'
         files = sorted(f for f in os.listdir(self.orig_dir)
                        if f.lower().endswith(('.xlsx', '.xlsm')) and not f.startswith('~$'))
         mdcs, others, used = [], [], set()
@@ -191,7 +208,7 @@ class Workspace:
             if f in cfg:
                 m = dict(cfg[f])
             else:
-                low = f.lower()
+                low = norm_nombre(f)
                 m = None
                 for pat, code, name, color in KNOWN:
                     if pat in low and code not in used:
@@ -204,12 +221,24 @@ class Workspace:
             used.add(m['code'])
             m['path'] = path
             mdcs.append(m)
-        display = ['IND_1', 'IND', 'IND_MG25', 'BLQ', 'B12', 'B13', 'B23', 'T123']
+        display = ['IND', 'IND_1', 'BLQ', 'B12', 'B13', 'B23', 'T123']
         order = {c: i for i, c in enumerate(display)}
         mdcs.sort(key=lambda m: (order.get(m['code'], 99), m['code']))
         self.mdcs, self.others = mdcs, others
         self._save_json('mdcs.json', [{k: m[k] for k in ('file', 'code', 'name', 'color')} for m in mdcs])
         self.codes = [m['code'] for m in mdcs]
+
+    def reload(self):
+        """Vuelve a descubrir los MdC de originales/ y los reindexa (tras subir o retirar archivos)."""
+        if self.index_job.running or self.recalc_job.running:
+            raise RuntimeError('Hay un indexado o recálculo en curso; espere a que termine.')
+        with self.lock:
+            self.meta, self.base_diff, self.matrix = {}, {}, {}
+            self._unified.clear()
+            self._raw_mem.clear()
+            self.discover()
+            self.index_job.running = True   # evita que la app se vea "lista" antes de arrancar el hilo
+        self.start_index()
 
     # ------------------------------------------------------------------ indexado
     def start_index(self):
@@ -330,6 +359,7 @@ class Workspace:
         for (code, s, a) in ov:
             self._edited_sheets.setdefault(s, set()).add(a)
         self._unified.clear()
+        self._simcache = {}
 
     def original_content(self, code, sheet, addr):
         d = self._sheet(self.by_code(code), sheet)
@@ -357,6 +387,11 @@ class Workspace:
         if not v or code not in v['recalc']:
             return None, None
         path = v['recalc'][code]
+        try:
+            if os.path.abspath(path) == os.path.abspath(self.by_code(code)['path']):
+                return None, None                    # sin cambios: se usan los valores guardados del original
+        except KeyError:
+            return None, None
         key = ('vals', path, sheet)
         if key not in self._raw_mem:
             d = path + '.valores'
@@ -384,6 +419,71 @@ class Workspace:
                 pickle.dump(vals, fh, protocol=pickle.HIGHEST_PROTOCOL)
         with open(os.path.join(d, 'indice.json'), 'w', encoding='utf-8') as fh:
             json.dump(idx, fh, ensure_ascii=False)
+
+    # ------------------------------------------------------------------ formato y comentarios de Excel
+    def formato(self, code, sheet):
+        """{'excel': {celda: [relleno, letra, negrita]}, 'comentarios': {celda: {autor, texto}}} del archivo del MdC."""
+        m = self.by_code(code)
+        key = ('fmt', code, sheet)
+        if key in self._raw_mem:
+            return self._raw_mem[key]
+        h = m.get('hash')
+        idx = self._book_index(m) if h else {}
+        cp = self._cache_path(h, 'f%03d' % idx[sheet]['n']) if h and sheet in idx else None
+        if cp and os.path.exists(cp):
+            with open(cp, 'rb') as fh:
+                data = pickle.load(fh)
+        else:
+            paths = xlsx_io.sheet_xml_paths(m['path'])
+            if sheet not in paths:
+                return {'excel': {}, 'comentarios': {}}
+            xk = ('xfs', code)
+            if xk not in self._raw_mem:
+                self._raw_mem[xk] = xlsx_io.estilos_libro(m['path'])
+            data = {'excel': xlsx_io.estilos_hoja(m['path'], paths[sheet], self._raw_mem[xk]),
+                    'comentarios': xlsx_io.comentarios_hoja(m['path'], paths[sheet])}
+            if cp:
+                with open(cp, 'wb') as fh:
+                    pickle.dump(data, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        self._raw_mem[key] = data
+        return data
+
+    # notas de la app: color y comentario por celda, guardados en notas.json (no tocan los xlsx)
+    def notas(self, clave=None, sheet=None):
+        n = self._load_json('notas.json', {}) or {}
+        if clave is None:
+            return n
+        return (n.get(clave, {}) or {}).get(sheet, {}) if sheet else n.get(clave, {})
+
+    def anotar(self, claves, sheet, celdas, color=None, nota=None):
+        """Aplica color (hex, '' = quitar) y/o nota (texto, '' = quitar) a las celdas en cada clave (código de MdC
+        o «archivo:<nombre>»). None = no tocar ese campo."""
+        with self.lock:
+            n = self._load_json('notas.json', {}) or {}
+            for k in claves:
+                hoja = n.setdefault(k, {}).setdefault(sheet, {})
+                for a in celdas:
+                    a = a.upper()
+                    e = dict(hoja.get(a, {}))
+                    if color is not None:
+                        if color:
+                            e['color'] = color
+                        else:
+                            e.pop('color', None)
+                    if nota is not None:
+                        if nota.strip():
+                            e['nota'] = nota.strip()
+                        else:
+                            e.pop('nota', None)
+                    if e.get('color') or e.get('nota'):
+                        e['ts'] = now_iso()
+                        hoja[a] = e
+                    else:
+                        hoja.pop(a, None)
+                if not hoja:
+                    n[k].pop(sheet, None)
+            self._save_json('notas.json', n)
+            return n
 
     # ------------------------------------------------------------------ hoja unificada
     def unified(self, sheet):
@@ -428,6 +528,18 @@ class Workspace:
                     if included is None or eid not in included:
                         row[i][2] |= 2
                         row[i][1] = None if is_formula(content) else content
+            # margen en vivo: precios simulados al instante (exactos) mientras no se recalcula
+            for code in self.codes:
+                sim = (self._sim_margen(code) or {}).get(sheet)
+                if not sim:
+                    continue
+                i = idx[code]
+                for a, v in sim.items():
+                    row = cells.get(a)
+                    if row is None or row[i][2] & 1:
+                        continue
+                    row[i][1] = v
+                    row[i][2] |= 4
             diff = set()
             for a in set(self.base_diff.get(sheet, ())) | set(self._edited_sheets.get(sheet, ())):
                 row = cells.get(a)
@@ -438,6 +550,112 @@ class Workspace:
             while len(self._unified) > 10:
                 self._unified.popitem(last=False)
             return u
+
+    # ------------------------------------------------------------------ margen en vivo
+    MESA_IDS = {'HELP-UNIT', 'RFP-01', 'RFP-02', 'RFP-03', 'RFP-04', 'RFP-05'}
+    HOJAS_ANEXO_MDC = {'02_Servicios': (8, 42), '03_Bloques': (8, 42), '04_Combinaciones': (8, 77), '05_Integral': (8, 42)}
+
+    def _valor_base(self, code, sheet, addr):
+        """Valor calculado vigente (última versión recalculada u original), sin el registro pendiente."""
+        vals, _ = self._values_override(code, sheet)
+        if vals is not None:
+            return vals.get(addr)
+        e = (self._sheet(self.by_code(code), sheet) or {}).get(addr)
+        return e[1] if e else None
+
+    def _perfil_ls(self, code):
+        out = {}
+        for r in range(120, 200):
+            b = self.original_content(code, 'PRICING', f'B{r}')
+            name = self._valor_base(code, 'PRICING', f'D{r}')
+            mm = re.search(r"LS(\d+)'?!", str(b))
+            if mm and isinstance(name, str):
+                out.setdefault(name.strip(), int(mm.group(1)))
+        return out
+
+    def factores_margen(self, code):
+        """{LS: factor} si hay cambios de margen (DASHBOARD!C9:C18 o D6) sin recalcular en ese MdC; si no, None.
+        Factor exacto por LS: (1 − m0 − t) / (1 − m1 − t)."""
+        v = self.latest_recalc()
+        inc = set(v['entries']) if v else set()
+        if not any(c == code and s == 'DASHBOARD' and eid not in inc and re.fullmatch(r'C(9|1[0-8])|D6', a)
+                   for (c, s, a), (_, eid) in self.overlay.items()):
+            return None
+        num = lambda x: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+        base = lambda s, a: self._valor_base(code, s, a)
+
+        def contenido(a):
+            ov = self.overlay.get((code, 'DASHBOARD', a))
+            return ov[0] if ov else self.original_content(code, 'DASHBOARD', a)
+
+        def margen(a, prof=0):
+            c = contenido(a)
+            if num(c) is not None:
+                return num(c)
+            if isinstance(c, str) and prof < 6:
+                m = re.fullmatch(r'=\+?\$?([A-Z]{1,3})\$?(\d+)', c.replace(' ', ''))
+                if m:
+                    return margen(m.group(1) + m.group(2), prof + 1)
+            return num(base('DASHBOARD', a))
+        f = {}
+        for i in range(1, 11):
+            m0, m1 = num(base('DASHBOARD', f'C{8 + i}')), margen(f'C{8 + i}')
+            t = (num(base('CONFIGURATION', 'C79')) or 0) + (num(base('CONFIGURATION', f'C{85 + i}')) or 0)
+            f[i] = 1.0 if m0 is None or m1 is None or 1 - m1 - t <= 0 else (1 - m0 - t) / (1 - m1 - t)
+        return f if any(abs(x - 1) > 1e-15 for x in f.values()) else None
+
+    def _sim_margen(self, code):
+        if not hasattr(self, '_simcache'):
+            self._simcache = {}
+        if code in self._simcache:
+            return self._simcache[code]
+        res = None
+        try:
+            f = self.factores_margen(code)
+        except KeyError:
+            f = None
+        if f:
+            res = {}
+            base = lambda s, a: self._valor_base(code, s, a)
+
+            def esc(sheet, addr, k):
+                val = base(sheet, addr)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    res.setdefault(sheet, {})[addr] = val * k
+            for i in range(1, 11):
+                for col in 'DEFGHIJK':
+                    esc('PRICING', f'{col}{15 + i}', f[i])
+                esc('DASHBOARD', f'D{8 + i}', f[i])
+                for col in 'CDEFGH':
+                    esc('INCOMES DETAIL', f'{col}{12 + i}', f[i])
+            pr = res.get('PRICING', {})
+            for col in 'FGH':
+                vs = [pr.get(f'{col}{r}', base('PRICING', f'{col}{r}')) for r in range(16, 26)]
+                if all(isinstance(x, (int, float)) for x in vs if x is not None):
+                    pr[f'{col}27'] = sum(x for x in vs if x is not None)
+            ds = res.get('DASHBOARD', {})
+            vs = [ds.get(f'D{r}', base('DASHBOARD', f'D{r}')) for r in range(9, 19)]
+            if all(isinstance(x, (int, float)) for x in vs if x is not None):
+                ds['D20'] = sum(x for x in vs if x is not None)
+            mapa = self._perfil_ls(code)
+            for r in range(229, 259):                          # tabla de precios por perfil (la lee el Anexo)
+                ls = mapa.get(str(base('PRICING', f'B{r}') or '').strip())
+                if ls:
+                    for col in ('D', 'E', 'F', 'X', 'Y', 'Z', 'AA', 'AB'):
+                        esc('PRICING', f'{col}{r}', f[ls])
+            for r in range(93, 99):                            # fee de Mesa (LS1)
+                esc('PRICING', f'G{r}', f[1])
+            for sheet, (r0, r1) in self.HOJAS_ANEXO_MDC.items():
+                for r in range(r0, r1 + 1):
+                    rid = base(sheet, f'D{r}')
+                    if not rid:
+                        continue
+                    ls = 1 if rid in self.MESA_IDS else mapa.get(str(base(sheet, f'E{r}') or '').strip())
+                    if ls:
+                        for col in 'HJLNP':
+                            esc(sheet, f'{col}{r}', f[ls])
+        self._simcache[code] = res
+        return res
 
     def sheet_info(self, sheet):
         meta = self.meta[sheet]
@@ -472,6 +690,7 @@ class Workspace:
             if a in u['diff']: flags |= 1
             if any(x[2] & 1 for x in row): flags |= 2
             if row[ai][2] & 2: flags |= 4
+            if row[ai][2] & 4: flags |= 32           # simulado al instante (margen)
             if is_formula(content): flags |= 8
             if isinstance(content, dict): flags |= 16
             shown = content['array'] if isinstance(content, dict) else content
@@ -558,6 +777,8 @@ class Workspace:
         saved = set(self.versions[-1]['entries']) if self.versions else set()
         out = {c: {'celdas': 0, 'sin_guardar': 0} for c in self.codes}
         for (code, s, a), (content, eid) in self.overlay.items():
+            if code not in out:   # MdC retirado del espacio de trabajo
+                continue
             if canon(content) == canon(self.original_content(code, s, a)):
                 continue
             out[code]['celdas'] += 1
@@ -609,7 +830,7 @@ class Workspace:
             with open(os.path.join(vdir, 'registro_cambios.csv'), 'w', encoding='utf-8-sig', newline='') as fh:
                 fh.write(self.journal_csv())
             v = {'id': vid, 'ts': now_iso(), 'dir': vdir, 'note': note, 'files': files,
-                 'entries': [e['id'] for e in self.journal], 'recalc': None}
+                 'entries': [e['id'] for e in self.journal], 'recalc': None, 'firma': self._firma()}
             self.versions.append(v)
             self._save_json('versiones.json', self.versions)
             return v
@@ -628,21 +849,158 @@ class Workspace:
                 return p
         return None
 
+    @staticmethod
+    def excel_disponible():
+        """Windows con Microsoft Excel y pywin32: se puede recalcular con Excel si no hay LibreOffice."""
+        if os.name != 'nt':
+            return False
+        import importlib.util
+        if not importlib.util.find_spec('win32com'):
+            return False
+        try:
+            import winreg
+            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, 'Excel.Application'))
+            return True
+        except OSError:
+            return False
+
+    def recalculador(self):
+        """'LibreOffice', 'Excel' o None."""
+        if self.soffice_path():
+            return 'LibreOffice'
+        if not hasattr(self, '_excel_ok'):
+            self._excel_ok = self.excel_disponible()
+        return 'Excel' if self._excel_ok else None
+
+    def puede_recalcular(self):
+        return self.recalculador() is not None
+
+    @staticmethod
+    def _recalc_excel(src, out):
+        """Copia src en out, la abre con Excel (oculto), recalcula todo y guarda. Requiere pywin32."""
+        import pythoncom
+        import win32com.client
+        shutil.copy2(src, out)
+        pythoncom.CoInitialize()
+        xl = None
+        try:
+            xl = win32com.client.DispatchEx('Excel.Application')
+            xl.Visible = False
+            xl.DisplayAlerts = False
+            xl.AskToUpdateLinks = False
+            xl.EnableEvents = False
+            wb = xl.Workbooks.Open(os.path.abspath(out), UpdateLinks=0, ReadOnly=False)
+            xl.CalculateFull()
+            wb.Save()
+            wb.Close(SaveChanges=False)
+        finally:
+            if xl is not None:
+                try:
+                    xl.Quit()
+                except Exception:
+                    pass
+            pythoncom.CoUninitialize()
+
     def start_recalc(self, vid=None):
         v = next((x for x in self.versions if x['id'] == vid), None) if vid else (self.versions[-1] if self.versions else None)
         if v is None:
             raise ValueError('Primero guarde una versión.')
-        if not self.soffice_path():
-            raise ValueError('No se encontró LibreOffice (soffice). Instálelo para recalcular desde la app, '
-                             'o abra los archivos de la versión en Excel (se recalculan al abrir).')
+        if not self.puede_recalcular():
+            raise ValueError('No se encontró LibreOffice ni Excel con pywin32. Instale LibreOffice, o «pip install pywin32» '
+                             'si tiene Excel, o abra los archivos de la versión en Excel (se recalculan al abrir).')
         threading.Thread(target=self._recalc, args=(v,), daemon=True).start()
 
-    def _recalc(self, v, workers=3):
-        """Recalcula los archivos de la versión con LibreOffice (varios procesos en paralelo)."""
+    def _firma(self):
+        """Por MdC, las entradas del registro que lo afectan: si cambia, ese MdC necesita recalcularse."""
+        f = {c: set() for c in self.codes}
+        for (c, s, a), (_, eid) in self.overlay.items():
+            if c in f:
+                f[c].add(eid)
+        return {c: sorted(v) for c, v in f.items()}
+
+    def codigos_pendientes(self):
+        """MdC cuyo registro de cambios no coincide con la última versión recalculada."""
+        prev = self.latest_recalc()
+        firma = self._firma()
+        if not prev or 'firma' not in prev:
+            return [c for c in self.codes if firma[c]]
+        pf = prev['firma']
+        return [c for c in self.codes if firma[c] != pf.get(c, []) or (firma[c] and c not in (prev.get('recalc') or {}))]
+
+    def recalc_parcial(self, nota='Recálculo automático'):
+        """Guarda versión y recalcula SOLO los MdC con cambios; los demás conservan sus valores válidos."""
+        pend = self.codigos_pendientes()
+        if not pend:
+            return None
+        prev = self.latest_recalc()
+        v = self.save_version(nota)
+        base = {}
+        for m in self.mdcs:
+            c = m['code']
+            if c in pend:
+                continue
+            base[c] = prev['recalc'][c] if prev and c in (prev.get('recalc') or {}) else m['path']
+        prev_paths = {c: (prev['recalc'][c] if prev and c in (prev.get('recalc') or {}) else self.by_code(c)['path']) for c in pend}
+
+        def impacto():                                   # antes de dar el recálculo por terminado
+            self.recalc_job.msg = 'Comparando valores antes y después…'
+            try:
+                v['impacto'] = {c: self._impacto(c, prev_paths[c], v['recalc'][c]) for c in pend if c in (v.get('recalc') or {})}
+                with self.lock:
+                    self._save_json('versiones.json', self.versions)
+            except Exception as e:  # el impacto es informativo
+                v['impacto_error'] = str(e)
+        self._recalc(v, solo=set(pend), base=base, despues=impacto)
+        return v
+
+    def _valores_libro(self, code, path):
+        m = self.by_code(code)
+        if os.path.abspath(path) == os.path.abspath(m['path']):
+            return {s: {a: e[1] for a, e in (self._sheet(m, s) or {}).items()} for s in self._book_index(m)}
+        d = path + '.valores'
+        if not os.path.exists(os.path.join(d, 'indice.json')):
+            self._store_values(path)
+        with open(os.path.join(d, 'indice.json'), encoding='utf-8') as fh:
+            idx = json.load(fh)
+        out = {}
+        for s, f in idx.items():
+            with open(os.path.join(d, f), 'rb') as fh:
+                out[s] = pickle.load(fh)
+        return out
+
+    def _impacto(self, code, antes_path, despues_path):
+        """Qué cambió de verdad al recalcular: celdas con valor distinto por hoja, líneas del Anexo y totales."""
+        A, B = self._valores_libro(code, antes_path), self._valores_libro(code, despues_path)
+        num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+        distinto = lambda a, b: (abs(a - b) > 1e-9 * max(1, abs(a))) if num(a) and num(b) else a != b
+        por_hoja, total = [], 0
+        for s in B:
+            a_, b_ = A.get(s, {}), B[s]
+            n = sum(1 for k in set(a_) | set(b_) if distinto(a_.get(k), b_.get(k)))
+            if n:
+                por_hoja.append([s, n]); total += n
+        anexo = []
+        for s, (r0, r1) in self.HOJAS_ANEXO_MDC.items():
+            a_, b_ = A.get(s, {}), B.get(s, {})
+            for r in range(r0, r1 + 1):
+                x, y = a_.get(f'H{r}'), b_.get(f'H{r}')
+                if num(x) and num(y) and distinto(x, y):
+                    anexo.append([s, r, b_.get(f'D{r}'), b_.get(f'E{r}'), x, y, (y / x - 1) if x else None])
+        tot = [[k, A.get(k.split('!')[0], {}).get(k.split('!')[1]), B.get(k.split('!')[0], {}).get(k.split('!')[1])]
+               for k in ('PRICING!H27', 'DASHBOARD!D20')]
+        return {'celdas': total, 'por_hoja': sorted(por_hoja, key=lambda x: -x[1])[:20], 'anexo': anexo, 'totales': tot}
+
+    def _recalc(self, v, workers=3, solo=None, base=None, despues=None):
+        """Recalcula los archivos de la versión con LibreOffice (varios procesos en paralelo).
+        solo: recalcular solo esos códigos; base: rutas ya válidas para el resto."""
         from concurrent.futures import ThreadPoolExecutor
         job = self.recalc_job
-        job.running, job.error, job.done, job.total = True, None, 0, len(v['files'])
+        items = [(c, p) for c, p in v['files'].items() if not solo or c in solo]
+        job.running, job.error, job.done, job.total = True, None, 0, len(items)
         soffice = self.soffice_path()
+        motor = 'LibreOffice' if soffice else 'Excel'
+        if not soffice:
+            workers = 1                                   # Excel: de a un libro
         outdir = os.path.join(v['dir'], '_recalculado')
         os.makedirs(outdir, exist_ok=True)
         done, errors = {}, []
@@ -651,6 +1009,14 @@ class Workspace:
             code, path = item
             prof = tempfile.mkdtemp(prefix='mdc_lo_')
             try:
+                if not soffice:                           # sin LibreOffice: Excel por COM (Windows)
+                    sub = os.path.join(outdir, code)
+                    os.makedirs(sub, exist_ok=True)
+                    out = os.path.join(sub, os.path.basename(path))
+                    self._recalc_excel(path, out)
+                    self._store_values(out)
+                    done[code] = out
+                    return
                 os.makedirs(os.path.join(prof, 'user'), exist_ok=True)
                 with open(os.path.join(prof, 'user', 'registrymodifications.xcu'), 'w', encoding='utf-8') as fh:
                     fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
@@ -671,18 +1037,21 @@ class Workspace:
             finally:
                 shutil.rmtree(prof, ignore_errors=True)
                 job.done += 1
-                job.msg = f'Recalculando con LibreOffice ({job.done}/{job.total} listos)'
+                job.msg = f'Recalculando {", ".join(c for c, _ in items)} con {motor} ({job.done}/{job.total} listos)'
 
-        job.msg = f'Recalculando con LibreOffice (0/{job.total} listos, {workers} en paralelo)'
+        job.msg = f'Recalculando {", ".join(c for c, _ in items)} con {motor} (0/{job.total} listos)'
         try:
             with ThreadPoolExecutor(max_workers=workers) as ex:
-                list(ex.map(one, list(v['files'].items())))
+                list(ex.map(one, items))
             with self.lock:
-                v['recalc'] = done
+                v['recalc'] = {**(base or {}), **done}
+                self._simcache = {}
                 v['recalc_ts'] = now_iso()
                 self._save_json('versiones.json', self.versions)
                 self._raw_mem = OrderedDict((k, x) for k, x in self._raw_mem.items() if k[0] != 'vals')
                 self._unified.clear()
+            if despues and not errors:
+                despues()
             job.msg = 'Listo'
             if errors:
                 job.error = '; '.join(errors)

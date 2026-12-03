@@ -14,12 +14,20 @@ python -m pip install -r requirements.txt
 
 ## 2. Preparar el espacio de trabajo
 
-Copie los MdC (.xlsx) en `workspace/originales/`. La app reconoce cada escenario por el nombre del archivo:
+Abra la app y vaya a la vista **Archivos** (si el espacio está vacío, la app abre ahí sola). Arrastre o elija los xlsx:
+los 6 MdC, el Anexo 7 y, si quiere, libros de apoyo (.xlsm). Usted decide qué sube.
+
+- Los archivos quedan en `workspace/originales/`, **solo en su equipo**: esa carpeta está fuera de git.
+- Al subir un MdC de un escenario que ya existe (o un Anexo nuevo), el anterior se mueve a `originales/_retirados/AAAAMMDD_hhmmss/`. **Nunca se borra nada.** Lo mismo con el botón *Retirar*.
+- Si cambian los MdC, la app los reindexa sola (los que ya conocía salen del caché al instante).
+- La tarjeta «Libro de 6 MdC + Anexo» muestra qué escenario falta.
+
+También puede copiarlos a mano en `workspace/originales/` y reiniciar. La app reconoce cada escenario por el nombre del archivo:
 
 | Archivo contiene     | Código | Escenario                         |
 |----------------------|--------|-----------------------------------|
-| `Independiente_1`    | IND_1  | Independiente (horas 1.975,24)    |
-| `Independiente`      | IND    | Independiente (horas 1.915/2.232) |
+| `Independiente`      | IND    | Independiente (maestro)           |
+| `Independiente_1`    | IND_1  | Independiente Ver1.0 (histórico)  |
 | `Bloques`            | BLQ    | Bloques M01·M02·M03               |
 | `EndUserCanales`     | B12    | End User + Canales                |
 | `EnduserInfra`       | B13    | End User + Infra                  |
@@ -105,11 +113,153 @@ Pestaña **Simulador**: el operador cambia el margen y ve al instante cómo qued
   - Al abrir en Excel, el libro se recalcula completo.
 - **Recalcular** (requiere LibreOffice) recalcula la última versión guardada y actualiza los valores de la app. Así se ve el efecto en precios sin salir de la app (≈2 min por MdC, 3 en paralelo, corre en segundo plano). Se verificó que LibreOffice reproduce exactamente los precios de Excel en estos MdC.
 
-## 8. Notas del modelo
+## 8. El libro: IND maestro, Anexo 7 y trazabilidad (v1)
+
+Las vistas **Libro**, **Anexo 7** y **Trazabilidad** corren las herramientas de `herramientas/` (las mismas CLI, importadas)
+en segundo plano. Cada una elige su **fuente**: los *Originales* (lo que subió) o una *versión guardada y recalculada*.
+Los reportes xlsx quedan en `workspace/salida/<tarea>_<fecha>/` y se descargan desde la vista.
+
+**Actualizar todo** (arriba en la vista Libro): un botón para el ciclo completo. Guarda el registro como versión,
+recalcula los 6 MdC con LibreOffice (cada uno rehace su PRICING y su hoja de servicio) y arma el Anexo 7: 02 ← IND,
+03 ← BLQ, 04 ← B12 + B13 + B23, 05 ← T123. Verifica y muestra, por bloque, cuántas líneas cambiaron y la variación del
+Fee A1 respecto del Anexo base. Si el registro ya está en la última versión recalculada (y no se subieron archivos
+después), la reutiliza. Sin cambios en el registro usa los archivos subidos tal cual (≈ 30 s).
+
+**Libro** (paso 1 del flujo: editar el IND y replicar MdC por MdC)
+1. *¿Está consistente el libro?*: parámetros comunes (margen, horas, IPC, IA), filas donde 1 MdC se aparta de los otros 5,
+   atípicos del motor y vínculos rotos o a otra versión. Cada celda tiene enlace a la grilla con ese MdC activo.
+2. *¿Qué se mueve si edito el IND?*: vínculos externos resueltos por nombre de archivo, con su efecto en precios
+   (sí / no / revisar). Dice qué MdC siguen al IND por vínculo y cuáles hay que propagar.
+3. *Propagar cambios de un MdC a los otros 5*: el **origen** es el IND (maestro) por defecto, pero se puede elegir
+   otro, para cuando el cambio se hizo primero en otro MdC (p. ej. sueldos en T123). Cada origen tiene su línea base.
+   - **a. Línea base**: cómo estaba el origen antes de editarlo. Al subir uno nuevo en *Archivos*, el anterior queda en
+     *retirados* y se puede elegir como base.
+   - **b. Revisar**: cada celda que cambió en el IND se clasifica por destino: *se propaga* (el destino estaba igual al IND),
+     *conflicto* (valor propio del escenario), *ya estaba igual* o *fila corrida T123* (fuera de alcance).
+   - **c. Registrar**: las celdas *se propaga* pasan al **Registro** (una entrada por MdC y hoja, reversibles).
+     Los conflictos (valor propio del escenario) no se tocan, salvo los que marque: esos toman el valor del origen.
+     Luego **Actualizar todo**.
+   - T123: el corrimiento de Dimensionamiento afecta solo las columnas M en adelante de las filas conocidas; perfil,
+     FTE y sueldos (hasta L) se propagan hacia y desde T123.
+
+**Sueldos y precio**: la hoja LS traduce el sueldo de Dimensionamiento (columna I) a una banda de tarifa
+(`LSn!F`, p. ej. «R3-Analista I · 82,58»). Un cambio de sueldo mueve el precio solo si cruza de banda.
+
+**Aviso de sincronía**: si edita en la grilla una celda (en el IND o en cualquier MdC) que estaba igual en otros MdC
+y no los incluyó en «Editar en», la app ofrece «Propagar a …», incluido el IND si el cambio empezó en otro MdC. No se ofrece en hojas del Anexo, Hoja1..3 ni fórmulas con vínculo externo.
+
+**Anexo 7** (paso 2): elige el Anexo base (subido en *Archivos*), la fuente y qué hacer con los deflactores negativos
+(*informar* o *llevar a 0%* con la cadena J/L/N/P rehecha: decisión comercial). *Revisar* no escribe; *Generar* escribe una
+copia con su registro `_cambios.xlsx`. Muestra chequeos del libro, cambios, la **guardia de deflactores** (filas que bloquean
+«Completo» en rojo) y, con LibreOffice, la **verificación**: errores, columna G y alcances «Completo» de `01_Cobertura`.
+
+**Trazabilidad** (paso 3): cada línea del Anexo → fila de PRICING → filas de detalle → LS → fila de Dimensionamiento
+(perfil, FTE, tipo, salario), con control Fee A1 = PRICING. Clic en una línea muestra la cadena; los enlaces abren la celda.
+
+## 9. Proyecto y archivos (pantalla previa) · Comparar
+
+**📁 Proyecto** (se abre al iniciar; se puede desactivar con «Mostrar al iniciar»):
+- **Proyectos**: cada proyecto es una carpeta con sus MdC, registro, versiones y Anexos. El actual es la carpeta del
+  workspace (`principal`); los nuevos van en `workspace/proyectos/<id>/`. Clic en un proyecto lo abre (no se puede
+  cambiar mientras se lee, recalcula o corre una tarea).
+- **Archivero**: un cajón por hoja del Anexo (02 Servicios · 03 Bloques · 04 Combinaciones · 05 Integral), el Anexo 7,
+  los escenarios nuevos, «⇄ Para comparar» y los retirados. Cada ficha muestra tamaño, fecha, cambios del registro y origen.
+- **✨ Crear → Nuevo MdC**: copia exacta o «desde cero» (FTE, curva y cantidades en 0; sueldos, precios y fórmulas
+  intactos; los gráficos se conservan). Con rol del Anexo libre o como escenario nuevo `N_…`. «Desde cero» queda con los
+  precios del base hasta recalcular (Excel al abrirlo, o Guardar versión + Recalcular).
+- **✨ Crear → Nuevo proyecto**: carpeta vacía; se suben sus archivos en *Archivos*.
+
+**Reconocimiento de archivos**: el escenario se reconoce por el nombre sin tildes ni símbolos, así que
+`Combinación_EndUser+Canales`, `Combinacio_n_EndUserCanales` o `CombinaciónEnduser+Infra` funcionan igual.
+El Anexo 7 se reconoce como Anexo y el Dimensionado de Mesa (.xlsm) como Dimensionado.
+
+**Solo para comparar** (casilla en *Archivos*): para un Independiente anterior u otra versión. Va a
+`originales/_comparar/`: no reemplaza al actual ni entra al libro. El Independiente anterior es opcional.
+
+**Comparar**:
+- *Dos versiones de un MdC*: celdas distintas por tema (sueldos, FTE, curva, costos, parámetros…), Fee A1 por línea
+  del Anexo y total del contrato. Los vínculos se comparan por nombre de archivo y se ignoran diferencias de escritura
+  entre Excel y LibreOffice.
+- *Dimensionado de Mesa contra el MdC*: FTE por año del Dimensionado («Calculo BAU», «Resumen») frente a las filas de
+  Mesa de Ayuda y Mesa Móvil del Dimensionamiento (promedio de la curva mensual), con la equivalencia L1 Agent ↔
+  Analista nivel 1.
+
+Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studio/`).
+
+## 10. Vista MdC con un segundo libro al lado
+
+- La vista **MdC** (antes «Hojas») muestra un MdC a la izquierda (el elegido en «Ver», editable).
+- **◫ Ver otro al lado** abre un panel a la derecha con:
+  - otro MdC del proyecto, en solo lectura. Con «Seguir a la izquierda» abre la misma hoja y se desplaza junto;
+  - el **Anexo 7**, que se trabaja ahí mismo: elija la celda, escriba y presione Enter. Las celdas editadas quedan en verde
+    y en `anexo_ediciones.json`. **Guardar copia** escribe `salida/anexo_editado_<fecha>/`; **Guardar como Anexo base** reemplaza el Anexo del
+    proyecto (el anterior va a `_retirados/`). Las fórmulas del Anexo se recalculan al abrirlo en Excel;
+  - el Dimensionado o un archivo «para comparar», en solo lectura.
+- **Abrir en Excel** abre el archivo en el Excel del equipo donde corre la app. Si edita un MdC en Excel y lo guarda,
+  use **⟳ Releer archivos** en *Archivos* para que la app lo vuelva a leer.
+
+## 11. Colores y comentarios
+
+- La grilla muestra los **colores del Excel** (relleno, color de letra y negrita, incluidos los colores de tema con su
+  tinte) y los **comentarios de Excel** (triángulo rojo; también los encadenados, sin el aviso en inglés). Casilla
+  «Colores de Excel» para ocultarlos.
+- **Colores y comentarios propios**: en el inspector, sección «Color y comentario», para la celda o la selección, en el MdC
+  que se ve o en todo el ámbito «Editar en». Triángulo azul = comentario propio. En el panel derecho también (incluido el Anexo).
+- Se guardan en el proyecto (`notas.json`), no modifican los xlsx, y se exportan con «Exportar notas (CSV)».
+
+## 12. Lo ligado: editar y ver cambiar todo
+
+- **Recalcular al editar** (casilla abajo; requiere LibreOffice): unos segundos después de su último cambio, la app
+  guarda una versión y recalcula **solo los MdC con cambios** (≈ 1-2 min por MdC, en segundo plano). Los demás conservan
+  sus valores válidos, así el Anexo y «Actualizar todo» reutilizan ese recálculo. Al terminar, la ventana **«Qué cambió al
+  recalcular»** muestra las celdas con otro valor por hoja, el precio total y cada línea del Anexo con su Fee A1 antes y
+  después.
+- **Margen en vivo**: si edita el margen (`DASHBOARD!D6` o `C9:C18`), los precios de ese MdC (PRICING, DASHBOARD,
+  INCOMES DETAIL y las líneas del Anexo dentro del MdC) cambian **al instante** con el factor exacto
+  (1 − m₀ − t)/(1 − m₁ − t) por línea de servicio; se ven en cursiva con «≈» hasta que el recálculo los confirma.
+  Verificado: 1.241 celdas simuladas = recálculo real (diferencia ≤ 4e-15).
+- **¿Qué depende de esta celda?** (inspector, sección «Lo ligado»): las celdas que la usan por fórmulas, por hoja, y si
+  llega a las líneas del Anexo o al precio total. Al editar, las celdas ligadas de la hoja se marcan con borde violeta ⟳
+  hasta que termina el recálculo. Es por fórmulas: puede incluir celdas que no cambian de valor (lo exacto lo da la
+  ventana «Qué cambió»). No sigue INDIRECT/OFFSET ni vínculos a otros libros.
+- La tasa de un perfil sale de su sueldo (banda de `LSn!F`): un cambio de sueldo o de tasa sigue el mismo camino.
+- Para llevar el cambio a los otros MdC: el aviso de sincronía («Propagar a …») o la vista Libro (propagación).
+
+## 13. Anexo del proyecto, vivo por bloque
+
+- El **Anexo del proyecto** (el que subió en Archivos) es el que se trabaja: vista *Anexo 7*, tarjeta «Anexo del
+  proyecto». Cada bloque sale de un MdC: 02 ← Indep, 03 ← Bloques, 04 ← EU+Can (8-17), EU+Inf (18-48), Can+Inf (49-77),
+  05 ← Integral. La tabla dice por bloque: *al día*, *N celdas por actualizar* o *cambios sin recalcular*.
+- **Actualizar** escribe en el mismo archivo **solo los bloques que cambiaron** (H:P; con el Indep, también la
+  dotación y las fórmulas de la columna G). Antes guarda una copia del Anexo anterior en `originales/_retirados/`.
+- **Mantener el Anexo al día solo**: al cambiar el margen de un MdC, su bloque se actualiza al instante (precio exacto);
+  con otros cambios (sueldos, FTE…), al terminar el recálculo de ese MdC. Si cambian varios MdC, cada uno actualiza su bloque.
+- Probado: margen de Can+Inf a 24 % → cambian solo las filas 49-77 de 04_Combinaciones; un sueldo de Can+Inf → al
+  terminar el recálculo cambian solo sus 4 líneas afectadas.
+- «Generar una copia del Anexo 7» sigue disponible (archivo nuevo en `salida/`, con verificación).
+
+**Editar el Anexo a mano** (botón «✎ Editar el Anexo»): abre el Anexo del proyecto en el panel derecho a todo el ancho
+(«⤢ Ampliar / ⤡ Reducir»). Se edita como en Excel: flechas y Tab para moverse, escribir sobre la celda, Enter/F2 para
+editar, Supr para borrar.
+- Si cambia el Fee A1 o un deflactor (H, I, K, M, O) de una línea de precios, la app rehace los fees siguientes
+  (J = H·(1−I), L = J·(1−K), N = L·(1−M), P = N·(1−O)); en el Anexo son valores y no se recalculan solos.
+- **Guardar en el Anexo del proyecto** escribe en el mismo archivo (el anterior va a `_retirados/`). Lo que usted escribió
+  queda **fijado a mano** (borde morado): la actualización por bloque no lo pisa y, si fijó un deflactor, rehace los fees
+  siguientes con su deflactor sobre el precio nuevo del MdC. «Guardar como copia» escribe aparte en `salida/`.
+- En la tarjeta «Anexo del proyecto», cada bloque muestra «✋ N fijada(s) a mano» y **Liberar** (vuelven a salir del MdC).
+- Probado: deflactor A3 de RFP-36 (Can+Inf) a 5 % → L/N/P rehechos; margen de Can+Inf a 26 % y actualizar el bloque →
+  K50 se mantuvo y L/N/P se rehicieron sobre el nuevo Fee A1 (diferencia < 1e-6); Liberar → el bloque vuelve al MdC.
+
+**Recalcular sin LibreOffice (Windows)**: si hay Microsoft Excel y `pywin32` (se instala con `requirements.txt`), la app
+recalcula con Excel en segundo plano (oculto, de a un MdC). LibreOffice sigue siendo la opción preferida si está instalado.
+
+## 14. Notas del modelo
 
 - El **margen** que usan los precios es `DASHBOARD!C9:C18` (una celda por LS: LS1 = C9 … LS10 = C18).
   - En los MdC originales, `DASHBOARD!D6` («Insert Margin here») no alimenta los precios.
   - El MdC Mg25 lo conectó (`C9 = =D6`), y el simulador usa esa misma convención.
 - Las celdas con fórmula matricial ({=...}) no se pueden editar desde la app; edítelas en Excel.
-- Si cambia un xlsx de `originales`, reinicie la app: se reindexa solo ese archivo.
+- Si cambia un xlsx (vista *Archivos* o a mano en `originales` + reiniciar), se reindexa solo ese archivo.
   El registro de cambios se mantiene y se aplica por dirección de celda, así que revíselo si cambió la estructura del archivo.
+- En pantalla cada MdC se muestra con el nombre corto de su servicio: **Indep** (IND, maestro), **Bloques** (BLQ), **EU+Can** (B12), **EU+Inf** (B13), **Can+Inf** (B23) e **Integral** (T123). Los códigos internos no cambian (los usan las herramientas, el registro y los nombres de archivo). Se cambian en `ALIAS` de `static/app.js` y `app/libro.py`.
+- El Independiente se identifica como **IND** (maestro). Los espacios de trabajo que lo tenían como `IND_MG25` se migran solos.

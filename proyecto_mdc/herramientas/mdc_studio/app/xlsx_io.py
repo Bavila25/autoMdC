@@ -261,3 +261,143 @@ def write_package(src, dst, edits_by_sheet, translated_by_sheet):
             zi = zipfile.ZipInfo(name, date_time=info.date_time)
             zi.compress_type = zipfile.ZIP_DEFLATED
             zout.writestr(zi, data)
+
+
+# ---------------------------------------------------------------------- colores y comentarios de Excel
+# Paleta indexada estándar de Excel (índices 0-63); 64/65 = colores del sistema (sin color).
+_INDEXED = ['000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF', '000000', 'FFFFFF',
+            'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF', '800000', '008000', '000080', '808000',
+            '800080', '008080', 'C0C0C0', '808080', '9999FF', '993366', 'FFFFCC', 'CCFFFF', '660066', 'FF8080',
+            '0066CC', 'CCCCFF', '000080', 'FF00FF', 'FFFF00', '00FFFF', '800080', '800000', '008080', '0000FF',
+            '00CCFF', 'CCFFFF', 'CCFFCC', 'FFFF99', '99CCFF', 'FF99CC', 'CC99FF', 'FFCC99', '3366FF', '33CCCC',
+            '99CC00', 'FFCC00', 'FF9900', 'FF6600', '666699', '969696', '003366', '339966', '003300', '333300',
+            '993300', '993366', '333399', '333333']
+
+
+def _tema(z):
+    """Colores del tema en el orden que usa Excel en theme="n": lt1, dk1, lt2, dk2, accent1..6, hlink, folHlink."""
+    try:
+        t = z.read('xl/theme/theme1.xml').decode('utf-8', 'ignore')
+    except KeyError:
+        return []
+    m = re.search(r'<a:clrScheme[^>]*>(.*?)</a:clrScheme>', t, re.S)
+    if not m:
+        return []
+    vals = []
+    for tag in ('dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'):
+        b = re.search(rf'<a:{tag}>(.*?)</a:{tag}>', m.group(1), re.S)
+        v = None
+        if b:
+            s = re.search(r'srgbClr val="([0-9A-Fa-f]{6})"', b.group(1)) or re.search(r'lastClr="([0-9A-Fa-f]{6})"', b.group(1))
+            v = s.group(1).upper() if s else None
+        vals.append(v)
+    if len(vals) >= 4:
+        vals[0], vals[1], vals[2], vals[3] = vals[1], vals[0], vals[3], vals[2]
+    return vals
+
+
+def _con_tinte(hexc, tint):
+    import colorsys
+    r, g, b = (int(hexc[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    h, l, s = colorsys.rgb_to_hls(r, g, b)
+    l = l * (1 + tint) if tint < 0 else l * (1 - tint) + tint
+    r, g, b = colorsys.hls_to_rgb(h, max(0, min(1, l)), s)
+    return '%02X%02X%02X' % (round(r * 255), round(g * 255), round(b * 255))
+
+
+def _color(attrs, tema):
+    m = re.search(r'rgb="([0-9A-Fa-f]{6,8})"', attrs)
+    if m:
+        return m.group(1)[-6:].upper()
+    m = re.search(r'theme="(\d+)"', attrs)
+    if m:
+        i = int(m.group(1))
+        base = tema[i] if i < len(tema) else None
+        if not base:
+            return None
+        t = re.search(r'tint="([-0-9.Ee]+)"', attrs)
+        return _con_tinte(base, float(t.group(1))) if t else base
+    m = re.search(r'indexed="(\d+)"', attrs)
+    if m and int(m.group(1)) < len(_INDEXED):
+        return _INDEXED[int(m.group(1))]
+    return None
+
+
+def estilos_libro(path):
+    """Por cada estilo de celda (cellXfs): [relleno, color de letra, negrita] en hex RRGGBB o None."""
+    with zipfile.ZipFile(path) as z:
+        tema = _tema(z)
+        st = z.read('xl/styles.xml').decode('utf-8', 'ignore')
+    fills = []
+    sec = re.search(r'<fills[^>]*>(.*?)</fills>', st, re.S)
+    for f in re.findall(r'<fill>(.*?)</fill>|<fill/>', sec.group(1) if sec else '', re.S):
+        bg = None
+        if 'patternType="solid"' in f:
+            m = re.search(r'<fgColor([^>]*)/?>', f)
+            bg = _color(m.group(1), tema) if m else None
+        fills.append(bg)
+    fonts = []
+    sec = re.search(r'<fonts[^>]*>(.*?)</fonts>', st, re.S)
+    for f in re.findall(r'<font>(.*?)</font>|<font/>', sec.group(1) if sec else '', re.S):
+        m = re.search(r'<color([^>]*)/?>', f)
+        fg = _color(m.group(1), tema) if m else None
+        fonts.append((None if fg in (None, '000000') else fg, bool(re.search(r'<b/>|<b val="1"/>|<b val="true"/>', f))))
+    xfs = []
+    sec = re.search(r'<cellXfs[^>]*>(.*?)</cellXfs>', st, re.S)
+    for x in re.findall(r'<xf ([^>]*?)/?>', sec.group(1) if sec else ''):
+        fi = re.search(r'fillId="(\d+)"', x)
+        fo = re.search(r'fontId="(\d+)"', x)
+        bg = fills[int(fi.group(1))] if fi and int(fi.group(1)) < len(fills) else None
+        fg, b = fonts[int(fo.group(1))] if fo and int(fo.group(1)) < len(fonts) else (None, False)
+        xfs.append([bg, fg, b] if (bg or fg or b) else None)
+    return xfs
+
+
+def estilos_hoja(path, xml_path, xfs):
+    """{celda: [relleno, color de letra, negrita]} de las celdas con formato distinto al normal."""
+    out = {}
+    with zipfile.ZipFile(path) as z:
+        with z.open(xml_path) as fh:
+            x = fh.read().decode('utf-8', 'ignore')
+    for addr, attrs in re.findall(r'<c r="([A-Z]+\d+)"([^>]*)>', x) + re.findall(r'<c r="([A-Z]+\d+)"([^>]*)/>', x):
+        m = re.search(r'\bs="(\d+)"', attrs)
+        if m:
+            i = int(m.group(1))
+            if i < len(xfs) and xfs[i]:
+                out[addr] = xfs[i]
+    return out
+
+
+def comentarios_hoja(path, xml_path):
+    """{celda: {'autor', 'texto'}} de los comentarios de Excel de la hoja (incluye los encadenados)."""
+    import posixpath
+    rels = posixpath.join(posixpath.dirname(xml_path), '_rels', posixpath.basename(xml_path) + '.rels')
+    with zipfile.ZipFile(path) as z:
+        try:
+            r = z.read(rels).decode('utf-8', 'ignore')
+        except KeyError:
+            return {}
+        m = re.search(r'Target="([^"]*comments\d*\.xml)"', r)
+        if not m:
+            return {}
+        tgt = posixpath.normpath(posixpath.join(posixpath.dirname(xml_path), m.group(1))) if not m.group(1).startswith('/') else m.group(1).lstrip('/')
+        try:
+            c = z.read(tgt).decode('utf-8', 'ignore')
+        except KeyError:
+            return {}
+    autores = [re.sub(r'<[^>]+>', '', a) for a in re.findall(r'<author>(.*?)</author>', c, re.S)]
+    out = {}
+    for ref, aid, body in re.findall(r'<comment ref="([A-Z]+\d+)" authorId="(\d+)"[^>]*>(.*?)</comment>', c, re.S):
+        texto = ''.join(re.findall(r'<t(?:\s[^>]*)?>(.*?)</t>', body, re.S))
+        texto = (texto.replace('&lt;', '<').replace('&gt;', '>').replace('&quot;', '"').replace('&apos;', "'").replace('&amp;', '&'))
+        texto = texto.replace('\r\n', '\n').replace('\xa0', ' ').strip()
+        if texto.startswith('[Threaded comment]'):           # quitar el aviso en inglés de Excel
+            m2 = re.search(r'\nComment:\n(.*)', texto, re.S)
+            texto = m2.group(1) if m2 else texto
+            texto = re.sub(r'\nReply:\n\s*', '\n↳ ', texto)
+            texto = '\n'.join(l.strip() for l in texto.split('\n')).strip()
+        autor = autores[int(aid)] if int(aid) < len(autores) else ''
+        if autor.startswith('tc={'):
+            autor = 'comentario encadenado'
+        out[ref] = {'autor': autor, 'texto': texto}
+    return out

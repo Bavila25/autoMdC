@@ -28,7 +28,9 @@ Notas:
     vínculo, la celda queda como conflicto.
   - Hojas del Anexo dentro del MdC (01_..08_) y hojas de trabajo (Hoja1..3) no se propagan.
   - Integración: las filas de Dimensionamiento con corrimiento conocido no se propagan nunca
-    (fuera de alcance por decisión del equipo); se listan para revisión manual.
+    (fuera de alcance por decisión del equipo) en las columnas M en adelante, que son las corridas; se listan
+    para revisión manual. Las columnas hasta L (perfil, FTE, sueldos) están alineadas y se propagan en
+    ambos sentidos (hacia y desde T123).
 """
 import argparse
 import collections
@@ -106,6 +108,110 @@ def a_destino(valor, vmap_dest):
     return None if falta else out
 
 
+def fijar_base(src, base_pkl, log=print):
+    """Guarda la línea base del origen (celdas normalizadas) en base_pkl."""
+    os.makedirs(os.path.dirname(base_pkl) or '.', exist_ok=True)
+    norm, _c, _v = leer(src)
+    with open(base_pkl, 'wb') as fh:
+        pickle.dump({'archivo': os.path.basename(src), 'fecha': datetime.datetime.now().isoformat(),
+                     'celdas': norm}, fh)
+    return sum(len(x) for x in norm.values())
+
+
+def cargar_base(base_pkl):
+    with open(base_pkl, 'rb') as fh:
+        return pickle.load(fh)
+
+
+def cambios_origen(base, nuevo, solo=None, excl=(), log=print):
+    """{(hoja, celda): (antes, ahora)} entre la línea base y el origen actual."""
+    B = base['celdas']
+    cambios = {}
+    for h in set(B) | set(nuevo):
+        if (solo and h not in solo) or h in excl:
+            continue
+        if h not in B or h not in nuevo:
+            log(f'  aviso: hoja "{h}" {"nueva" if h not in B else "eliminada"} en el origen; no se propaga')
+            continue
+        for cel in set(B[h]) | set(nuevo[h]):
+            antes, ahora = B[h].get(cel), nuevo[h].get(cel)
+            if not igual(antes, ahora):
+                cambios[(h, cel)] = (antes, ahora)
+    return cambios
+
+
+def corrida_t123(h, cel):
+    """Celda de Dimensionamiento de T123 afectada por el corrimiento de 4 columnas (filas conocidas, columnas M+).
+    Las columnas hasta L (perfil, FTE, sueldos) están alineadas con los otros MdC."""
+    if h != 'Dimensionamiento':
+        return False
+    fila = int(re.sub(r'\D', '', cel))
+    col = re.sub(r'\d', '', cel)
+    return fila in T123_CORRIDAS and (len(col), col) >= (1, 'M')
+
+
+def clasificar_destino(d, cambios, dn, dv, origen=None):
+    """Para un destino ya leído (dn normalizado, dv vínculos): filas del reporte, ediciones y conteo.
+    Si el origen es T123, sus celdas corridas de Dimensionamiento no se propagan (fuera de alcance)."""
+    ed = collections.defaultdict(dict)
+    cnt = collections.Counter()
+    filas = []
+    for (h, cel), (antes, ahora) in sorted(cambios.items()):
+        actual = dn.get(h, {}).get(cel)
+        if origen == 'T123' and corrida_t123(h, cel):
+            estado = 'fila corrida T123 (manual)'
+        elif d == 'T123' and corrida_t123(h, cel):
+            estado = 'fila corrida T123 (manual)'
+        elif igual(actual, ahora):
+            estado = 'ya estaba igual'
+        elif igual(actual, antes):
+            val = a_destino(ahora, dv)
+            if val is None and ahora is not None:
+                estado = 'conflicto: falta vínculo en destino'
+            else:
+                estado = 'se propaga'
+                ed[h][cel] = val
+        else:
+            estado = 'conflicto: valor propio del escenario'
+        cnt[estado] += 1
+        filas.append([d, h, cel, estado, antes, ahora, actual])
+    return filas, dict(ed), cnt
+
+
+def detectar(files, origen, base, solo=None, excl=(), destinos=None, log=print):
+    """Compara el origen con su línea base y clasifica cada cambio en cada destino.
+    Devuelve {'cambios', 'filas', 'edits_por': {d: (ediciones, fórmulas crudas)}, 'conteo': {d: Counter},
+    'vmaps': {d: vínculos del destino}}."""
+    log(f'Leyendo origen actual {os.path.basename(files[origen])} …')
+    nuevo, _c, _v = leer(files[origen])
+    cambios = cambios_origen(base, nuevo, solo, excl, log)
+    out = {'cambios': cambios, 'filas': [], 'edits_por': {}, 'conteo': {}, 'vmaps': {}}
+    if not cambios:
+        return out
+    for d in [d for d in MDC if d != origen and (not destinos or d in destinos)]:
+        log(f'Leyendo {d} …')
+        dn, dc, dv = leer(files[d])
+        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, origen)
+        out['filas'] += filas
+        out['edits_por'][d] = (ed, dc)
+        out['conteo'][d] = cnt
+        out['vmaps'][d] = dv
+    return out
+
+
+def escribir_reporte(filas, origen, rep):
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'Propagación'
+    ws.append(['Destino', 'Hoja', 'Celda', 'Estado', f'{origen} antes (línea base)', f'{origen} ahora', 'Destino actual'])
+    for x in filas:
+        ws.append(x[:4] + [str(v)[:150] for v in x[4:7]])
+    for c in ws[1]:
+        c.font = Font(name='Arial', bold=True, color='FFFFFF'); c.fill = PatternFill('solid', fgColor='1F4E78')
+    for col, w in zip('ABCDEFG', [8, 24, 8, 34, 50, 50, 50]):
+        ws.column_dimensions[col].width = w
+    ws.freeze_panes = 'A2'; ws.auto_filter.ref = ws.dimensions
+    wb.save(rep)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('accion', choices=['base', 'revisar', 'aplicar'])
@@ -124,38 +230,24 @@ def main():
     files = buscar(a.mdc_dir)
     base_dir = a.base_dir or os.path.join(a.mdc_dir, '.linea_base')
     base_pkl = os.path.join(base_dir, f'base_{a.origen}.pkl')
+    log = lambda m: print(m, flush=True)
 
     if a.accion == 'base':
-        os.makedirs(base_dir, exist_ok=True)
         src = a.base_desde or files[a.origen]
         print(f'Línea base de {a.origen} desde {os.path.basename(src)} …', flush=True)
-        norm, _c, _v = leer(src)
-        pickle.dump({'archivo': os.path.basename(src), 'fecha': datetime.datetime.now().isoformat(),
-                     'celdas': norm}, open(base_pkl, 'wb'))
-        print(f'Guardada: {base_pkl} ({sum(len(x) for x in norm.values())} celdas)')
+        n = fijar_base(src, base_pkl)
+        print(f'Guardada: {base_pkl} ({n} celdas)')
         return
 
     if not os.path.exists(base_pkl):
         sys.exit(f'[ERROR] No hay línea base para {a.origen}. Corre primero: base')
-    base = pickle.load(open(base_pkl, 'rb'))
+    base = cargar_base(base_pkl)
     print(f'Línea base de {a.origen}: {base["archivo"]} ({base["fecha"][:16]})')
     print(f'Leyendo origen actual {os.path.basename(files[a.origen])} …', flush=True)
     nuevo, _c, _v = leer(files[a.origen])
-    B = base['celdas']
-
     solo = set(x.strip() for x in a.hojas.split(',')) if a.hojas else None
     excl = set(x.strip() for x in a.excluir_hojas.split(',')) if a.excluir_hojas else set()
-    cambios = {}
-    for h in set(B) | set(nuevo):
-        if (solo and h not in solo) or h in excl:
-            continue
-        if h not in B or h not in nuevo:
-            print(f'  aviso: hoja "{h}" {"nueva" if h not in B else "eliminada"} en el origen; no se propaga')
-            continue
-        for cel in set(B[h]) | set(nuevo[h]):
-            antes, ahora = B[h].get(cel), nuevo[h].get(cel)
-            if not igual(antes, ahora):
-                cambios[(h, cel)] = (antes, ahora)
+    cambios = cambios_origen(base, nuevo, solo, excl, log)
     print(f'Cambios en el origen desde la línea base: {len(cambios)} celdas')
     for h, n in collections.Counter(h for h, _ in cambios).most_common():
         print(f'   {h:28} {n}')
@@ -167,40 +259,13 @@ def main():
     for d in destinos:
         print(f'Leyendo {d} …', flush=True)
         dn, dc, dv = leer(files[d])
-        ed = collections.defaultdict(dict)
-        cnt = collections.Counter()
-        for (h, cel), (antes, ahora) in sorted(cambios.items()):
-            actual = dn.get(h, {}).get(cel)
-            fila = int(re.sub(r'\D', '', cel))
-            if d == 'T123' and h == 'Dimensionamiento' and fila in T123_CORRIDAS:
-                estado = 'fila corrida T123 (manual)'
-            elif igual(actual, ahora):
-                estado = 'ya estaba igual'
-            elif igual(actual, antes):
-                val = a_destino(ahora, dv)
-                if val is None and ahora is not None:
-                    estado = 'conflicto: falta vínculo en destino'
-                else:
-                    estado = 'se propaga'
-                    ed[h][cel] = val
-            else:
-                estado = 'conflicto: valor propio del escenario'
-            cnt[estado] += 1
-            filas_rep.append([d, h, cel, estado, str(antes)[:150], str(ahora)[:150], str(actual)[:150]])
-        edits_por[d] = (dict(ed), dc)
+        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, a.origen)
+        filas_rep += filas
+        edits_por[d] = (ed, dc)
         print(f'   {d}: ' + ', '.join(f'{k} {v}' for k, v in cnt.most_common()))
 
     rep = a.reporte or f'propagacion_{a.origen}.xlsx'
-    wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'Propagación'
-    ws.append(['Destino', 'Hoja', 'Celda', 'Estado', f'{a.origen} antes (línea base)', f'{a.origen} ahora', 'Destino actual'])
-    for x in filas_rep:
-        ws.append(x)
-    for c in ws[1]:
-        c.font = Font(name='Arial', bold=True, color='FFFFFF'); c.fill = PatternFill('solid', fgColor='1F4E78')
-    for col, w in zip('ABCDEFG', [8, 24, 8, 34, 50, 50, 50]):
-        ws.column_dimensions[col].width = w
-    ws.freeze_panes = 'A2'; ws.auto_filter.ref = ws.dimensions
-    wb.save(rep)
+    escribir_reporte(filas_rep, a.origen, rep)
     print(f'Reporte: {rep}')
 
     if a.accion == 'aplicar':

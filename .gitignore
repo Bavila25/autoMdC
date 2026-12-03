@@ -1,0 +1,15 @@
+# Archivos de modelo del cliente (pesados y confidenciales): no se versionan.
+# El usuario los sube desde MdC Studio (vista Archivos) y quedan solo en su equipo.
+proyecto_mdc/MdC_originales/*
+!proyecto_mdc/MdC_originales/LEAME.txt
+proyecto_mdc/herramientas/mdc_studio/workspace/*
+!proyecto_mdc/herramientas/mdc_studio/workspace/originales/
+proyecto_mdc/herramientas/mdc_studio/workspace/originales/*
+!proyecto_mdc/herramientas/mdc_studio/workspace/originales/LEAME.txt
+*.xlsx
+*.xlsm
+~$*
+
+# Python
+__pycache__/
+*.pyc

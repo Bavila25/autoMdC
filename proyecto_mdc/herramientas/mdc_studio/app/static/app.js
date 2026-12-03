@@ -14,7 +14,36 @@ const S = {
   rowMap: [], rowIndex: new Map(), colX: [0], colW: [], blocks: new Map(), inflight: new Set(),
   sel: { vr: 0, c: 1 }, anchor: null, diffOnly: false, formulas: false, tabsDiffOnly: false,
   view: 'hoja', estado: null, diffCells: [], diffSet: new Set(), editSet: new Set(), lastDetail: null,
+  fmt: { excel: {}, comentarios: {}, notas: {} }, verColores: (() => { try { return localStorage.getItem('mdc_colores') !== '0'; } catch (e) { return true; } })(),
 };
+/* Colores y comentarios de Excel + notas de la app (color y comentario por celda) */
+async function loadFmt() {
+  const sheet = S.sheet, code = S.active;
+  if (!sheet || !code) return;
+  try {
+    const f = await api(`/api/formato?sheet=${encodeURIComponent(sheet)}&code=${encodeURIComponent(code)}`);
+    if (sheet === S.sheet && code === S.active) { S.fmt = f; renderGrid(); }
+  } catch (e) { S.fmt = { excel: {}, comentarios: {}, notas: {} }; }
+}
+function estiloCelda(a, sel) {
+  const ex = S.fmt.excel[a], nt = S.fmt.notas[a];
+  let sty = '';
+  if (S.verColores || (nt && nt.color)) {
+    const bg = (nt && nt.color) || (S.verColores && ex && ex[0] ? '#' + ex[0] : null);
+    if (bg && !sel) sty += `background:${bg};`;
+    if (S.verColores && ex && ex[1]) sty += `color:#${ex[1]};`;
+    else if (bg && !sel) sty += 'color:#111827;';        // sobre un relleno, letra negra legible
+    if (S.verColores && ex && ex[2]) sty += 'font-weight:700;';
+  }
+  return sty;
+}
+function tituloCelda(a) {
+  const cm = S.fmt.comentarios[a], nt = S.fmt.notas[a];
+  const t = [];
+  if (cm) t.push(`Comentario de Excel${cm.autor ? ' (' + cm.autor + ')' : ''}:\n${cm.texto}`);
+  if (nt && nt.nota) t.push(`Nota: ${nt.nota}`);
+  return t.join('\n\n');
+}
 
 /* ---------------------------------------------------------------- utilidades */
 async function api(path, opts = {}) {
@@ -52,10 +81,18 @@ function fmtInd(v, kind) {
 }
 function color(code) { return (S.mdcs.find(m => m.code === code) || {}).color || '#888'; }
 const idxOf = code => S.codes.indexOf(code);
+/* Nombre corto del servicio de cada MdC (el código interno no cambia: lo usan las herramientas y el registro). */
+const ALIAS = { IND: 'Indep', BLQ: 'Bloques', B12: 'EU+Can', B13: 'EU+Inf', B23: 'Can+Inf', T123: 'Integral', IND_1: 'Indep 1.0' };
+const AL = c => ALIAS[c] || c;
+const ALS = cs => [...cs].map(AL).join(', ');
 
 /* ---------------------------------------------------------------- estado general */
 async function loadEstado() {
   const e = await api('/api/estado');
+  if (S.estado && S.estado.workspace && e.workspace !== S.estado.workspace) {   // se abrió otro proyecto (p. ej. en otra pestaña)
+    try { sessionStorage.setItem('mdc_ln_force', '1'); } catch (err) { }
+    location.reload(); return e;
+  }
   S.estado = e;
   if (!S.mdcs.length) {
     S.mdcs = e.mdcs; S.codes = e.mdcs.map(m => m.code);
@@ -78,7 +115,15 @@ async function boot() {
   while (!e.ready) {
     $('#loadMsg').textContent = e.indexado.error ? '⚠ ' + e.indexado.error : (e.indexado.msg || 'Indexando…');
     $('#loadBar').style.width = (e.indexado.total ? 100 * e.indexado.done / e.indexado.total : 5) + '%';
-    if (!e.mdcs.length) { $('#loadMsg').innerHTML = `No hay MdC en <code>${esc(e.workspace)}\\originales</code>. Copie allí los xlsx y reinicie.`; }
+    if (!e.mdcs.length && !e.indexado.running) {   // espacio vacío: ir directo a subir archivos
+      $('#loading').style.display = 'none';
+      document.querySelectorAll('.views button').forEach(b => b.disabled = b.dataset.view !== 'archivos');
+      setView('archivos');
+      const espera = setInterval(async () => {            // si llegan MdC (subidos aquí, en otra pestaña o a mano)
+        try { const x = await api('/api/estado'); if (x.mdcs.length) { clearInterval(espera); location.reload(); } } catch (err) { }
+      }, 3000);
+      return;
+    }
     await new Promise(r => setTimeout(r, 900));
     e = await loadEstado();
   }
@@ -90,20 +135,23 @@ async function boot() {
   setInterval(pollJobs, 2500);
 }
 async function pollJobs() {
+  if (S.cambiandoProyecto) return;
   const wasRunning = S.estado && S.estado.recalculo.running;
   const e = await loadEstado();
   if (wasRunning && !e.recalculo.running) {
     if (e.recalculo.error) toast('Recalculo con error: ' + e.recalculo.error, true);
-    else toast('Recalculo terminado: los valores ya reflejan la versión guardada.');
+    else toast('Recalculo terminado: los valores ya reflejan los cambios.');
+    S.pend = null; S.pendOrigen = null;
     await refreshAll();
+    if (!e.recalculo.error) mostrarImpacto();
+    if (typeof P2 !== 'undefined' && P2.on && P2.tipo === 'lib') { P2.blocks.clear(); p2Render(); }
   }
 }
 async function refreshAll() {
   const e = await loadEstado();
   S.sheets = e.hojas; renderTabs();
-  if (S.view === 'panel') renderPanel();
-  else if (S.view === 'sim') renderSim();
-  else await openSheet(S.sheet, true);
+  if (S.view === 'hoja') await openSheet(S.sheet, true);
+  else renderView(S.view);
 }
 
 /* ---------------------------------------------------------------- chips de MdC */
@@ -113,23 +161,23 @@ function renderChips() {
   for (const m of S.mdcs) {
     const on = m.code === S.active;
     const c = el('span', { className: 'chip' + (on ? ' on' : ''), title: `${m.name}\n${m.file}` },
-      `<span class="dot" style="background:${on ? '#fff' : m.color}"></span>${esc(m.code)}`);
+      `<span class="dot" style="background:${on ? '#fff' : m.color}"></span>${esc(AL(m.code))}`);
     if (on) c.style.background = m.color, c.style.borderColor = m.color;
     c.onclick = () => setActive(m.code);
     ver.appendChild(c);
     const s = S.scope.has(m.code);
     const k = el('span', { className: 'chip scope' + (s ? ' on' : ''), title: 'Incluir/excluir de las ediciones' },
-      `<span class="box" style="${s ? `background:${m.color};border-color:${m.color}` : ''}">${s ? '✓' : ''}</span>${esc(m.code)}`);
+      `<span class="box" style="${s ? `background:${m.color};border-color:${m.color}` : ''}">${s ? '✓' : ''}</span>${esc(AL(m.code))}`);
     k.onclick = () => { s ? S.scope.delete(m.code) : S.scope.add(m.code); renderChips(); };
     sc.appendChild(k);
   }
   const n = S.scope.size;
-  $('#scopeHint').innerHTML = n === S.codes.length ? 'Aplica a <b>todos</b>' : n === 0 ? '<b style="color:#b91c1c">Sin MdC para editar</b>' : `Aplica a <b>${[...S.scope].join(', ')}</b>`;
+  $('#scopeHint').innerHTML = n === S.codes.length ? 'Aplica a <b>todos</b>' : n === 0 ? '<b style="color:#b91c1c">Sin MdC para editar</b>' : `Aplica a <b>${ALS(S.scope)}</b>`;
 }
 function setActive(code) {
-  S.active = code; renderChips();
+  S.active = code; renderChips(); loadFmt();
   S.blocks.clear();
-  if (S.view === 'panel') renderPanel(); else if (S.view === 'sim') paintSim(); else { renderGrid(); selectCell(S.sel.vr, S.sel.c, false); }
+  if (S.view === 'sim') paintSim(); else if (S.view !== 'hoja') renderView(S.view); else { renderGrid(); selectCell(S.sel.vr, S.sel.c, false); }
 }
 $('#scopeAll').onclick = () => { S.scope = new Set(S.codes); renderChips(); };
 $('#scopeActive').onclick = () => { S.scope = new Set([S.active]); renderChips(); };
@@ -154,6 +202,8 @@ function renderTabs() {
   }
 }
 $('#tabFilter').oninput = renderTabs;
+$('#optColores').checked = S.verColores;
+$('#optColores').onchange = e => { S.verColores = e.target.checked; try { localStorage.setItem('mdc_colores', S.verColores ? '1' : '0'); } catch (err) { } renderGrid(); if (typeof p2Render === 'function') p2Render(); };
 $('#optTabsDiff').onchange = e => { S.tabsDiffOnly = e.target.checked; renderTabs(); };
 
 /* ---------------------------------------------------------------- hoja / grilla */
@@ -177,8 +227,12 @@ async function openSheet(name, keepPos = false) {
   renderTabs();
   const body = $('#body');
   if (same) { body.scrollTop = prev.st; body.scrollLeft = prev.sl; } else { body.scrollTop = 0; body.scrollLeft = 0; }
+  S.fmt = { excel: {}, comentarios: {}, notas: {} };
+  S.pend = null;
   renderGrid();
   selectCell(Math.min(S.sel.vr, S.rowMap.length - 1), S.sel.c, false);
+  loadFmt();
+  if (S.pendOrigen) marcarDependientes(S.pendOrigen.code, S.pendOrigen.sheet, S.pendOrigen.celdas, true);
 }
 function buildRowMap() {
   const info = S.info;
@@ -265,11 +319,20 @@ function renderGrid() {
         if (d.flags & 2) cls += ' e';
         if (d.flags & 4) cls += ' s';
         if (d.flags & 16) cls += ' ro';
+        if (d.flags & 32) cls += ' sim';
         if (typeof val === 'string' && val.startsWith('#')) cls += ' err';
       } else if (d === undefined) cls += ' dim';
-      if (v >= ra && v <= rb && c >= ca && c <= cb) cls += ' insel';
+      const insel = v >= ra && v <= rb && c >= ca && c <= cb;
+      if (insel) cls += ' insel';
       if (v === S.sel.vr && c === S.sel.c) cls += ' cur';
-      h += `<div class="${cls}" data-r="${v}" data-c="${c}" style="left:${S.colX[c - 1]}px;top:${v * ROWH}px;width:${w}px">${esc(txt)}</div>`;
+      const a = colName(c) + r, sty = estiloCelda(a, insel && !(v === S.sel.vr && c === S.sel.c && ra === rb && ca === cb));
+      if (S.fmt.comentarios[a]) cls += ' cm';
+      if (S.pend && S.pend.has(a)) cls += ' pend';
+      if (S.fmt.notas[a] && S.fmt.notas[a].nota) cls += ' nt';
+      const tit = (S.fmt.comentarios[a] || (S.fmt.notas[a] && S.fmt.notas[a].nota)) ? ` title="${esc(tituloCelda(a))}"`
+        : (d && d.flags & 32) ? ' title="≈ Precio simulado al instante por el cambio de margen (exacto). Se confirma al recalcular."'
+        : (S.pend && S.pend.has(a)) ? ' title="⟳ Depende de una celda editada: se actualiza al terminar el recálculo"' : '';
+      h += `<div class="${cls}" data-r="${v}" data-c="${c}"${tit} style="left:${S.colX[c - 1]}px;top:${v * ROWH}px;width:${w}px;${sty}">${esc(txt)}</div>`;
     }
   }
   $('#layer').innerHTML = h;
@@ -325,6 +388,7 @@ function loadInspector() {
     if (seq !== inspSeq) return;
     S.lastDetail = d;
     renderInspector(d);
+    pintarNotaInsp(addr);
     const me = d.per.find(p => p.code === S.active);
     if (document.activeElement !== $('#fx')) $('#fx').value = me && me.content != null ? String(me.content) : '';
     $('#ctx').textContent = [d.row_label, d.col_label].filter(Boolean).join('  ▸  ');
@@ -343,7 +407,7 @@ function renderInspector(d) {
     h += '<div class="groups">';
     for (const g of d.groups) {
       const p = d.per.find(x => x.code === g[0]);
-      h += `<div class="g"><div class="who">${g.map(c => `<span class="tag" style="background:${color(c)}">${c}</span>`).join('')}</div>
+      h += `<div class="g"><div class="who">${g.map(c => `<span class="tag" style="background:${color(c)}">${AL(c)}</span>`).join('')}</div>
         <code>${esc(p.content ?? '(vacía)')}</code>${p.content != null && String(p.content).startsWith('=') ? `<div class="val">= ${esc(fmt(p.value))}</div>` : ''}</div>`;
     }
     h += '</div>';
@@ -352,13 +416,13 @@ function renderInspector(d) {
   for (const p of d.per) {
     const badges = (p.edited ? '<span class="badge ed">editada</span>' : '') + (p.stale ? '<span class="badge st" title="Valor sin recalcular: guarde una versión y recalcule">⟳</span>' : '');
     h += `<tr class="${p.edited ? 'edited' : ''}${p.present ? '' : ' absent'}" data-code="${p.code}">
-      <td class="code"><i style="background:${p.color}"></i>${p.code}${badges}</td>
+      <td class="code"><i style="background:${p.color}"></i>${esc(AL(p.code))}${badges}</td>
       <td class="v" title="${esc(fmt(p.value))}">${esc(fmt(p.value))}</td>
-      <td><input value="${esc(p.content ?? '')}" ${p.array || !p.present ? 'disabled' : ''} title="${p.array ? 'Fórmula matricial: editar en Excel' : 'Enter: aplicar solo a ' + p.code}"></td>
-      <td class="acts"><button data-act="all" title="Copiar este contenido a todos los MdC del ámbito">⇉</button>${p.edited ? `<button data-act="orig" title="Restaurar el original de ${p.code}">↺</button>` : ''}</td></tr>`;
+      <td><input value="${esc(p.content ?? '')}" ${p.array || !p.present ? 'disabled' : ''} title="${p.array ? 'Fórmula matricial: editar en Excel' : 'Enter: aplicar solo a ' + AL(p.code)}"></td>
+      <td class="acts"><button data-act="all" title="Copiar este contenido a todos los MdC del ámbito">⇉</button>${p.edited ? `<button data-act="orig" title="Restaurar el original de ${AL(p.code)}">↺</button>` : ''}</td></tr>`;
   }
   h += '</table>';
-  h += `<div class="insp-foot"><button id="igualar" class="mini">Igualar ámbito al que veo (${S.active})</button></div>
+  h += `<div class="insp-foot"><button id="igualar" class="mini">Igualar ámbito al que veo (${AL(S.active)})</button></div>
     <p class="hint">Enter en una fila edita solo ese MdC. La barra ƒx aplica a los MdC marcados en «Editar en».</p>`;
   box.innerHTML = h;
   box.querySelectorAll('tr[data-code]').forEach(tr => {
@@ -387,8 +451,11 @@ async function commit(cambios, label = '') {
     const r = await api('/api/editar', { method: 'POST', body: JSON.stringify({ sheet: S.sheet, label, cambios }) });
     if (!r.entrada) { toast('Sin cambios (el contenido ya era ese).'); return; }
     const n = r.entrada.cells.length;
-    toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${[...new Set(r.entrada.cells.map(c => c.code))].join(', ')}`);
+    toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${ALS(new Set(r.entrada.cells.map(c => c.code)))}`);
     await afterEdit();
+    if (r.sincronia && r.sincronia.length) mostrarSincronia(S.sheet, r.sincronia);
+    if (r.anexo && r.anexo.hechos && r.anexo.hechos.length) toast(`Anexo del proyecto al día: ${r.anexo.hechos.map(x => `${AL(x.code)} (${x.lineas} líneas)`).join(', ')}`);
+    marcarDependientes(S.active, S.sheet, [...new Set(r.entrada.cells.filter(c => c.code === S.active).map(c => c.addr))]);
   } catch (e) { toast(e.message, true); }
 }
 async function afterEdit() {
@@ -515,9 +582,15 @@ document.querySelectorAll('.views button').forEach(b => b.onclick = () => setVie
 function setView(v) {
   S.view = v;
   document.querySelectorAll('.views button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
-  $('#hojaView').hidden = v !== 'hoja'; $('#panelView').hidden = v !== 'panel'; $('#simView').hidden = v !== 'sim';
+  for (const k of ['hoja', 'panel', 'sim', 'archivos', 'libro', 'anexo', 'traz', 'comparar']) $(`#${k}View`).hidden = v !== k;
   $('#hojaView').style.display = v === 'hoja' ? 'flex' : 'none';
-  if (v === 'panel') renderPanel(); else if (v === 'sim') renderSim(); else { renderGrid(); }
+  renderView(v);
+}
+function renderView(v) {
+  if (v === 'panel') renderPanel(); else if (v === 'sim') renderSim(); else if (v === 'archivos') renderArchivos();
+  else if (v === 'libro') renderLibro(); else if (v === 'anexo') renderAnexo(); else if (v === 'traz') renderTraz();
+  else if (v === 'comparar') renderComparar();
+  else { renderGrid(); }
 }
 $('#btnRegistro').onclick = async () => { setView('panel'); setTimeout(() => $('#registro')?.scrollIntoView({ behavior: 'smooth' }), 300); };
 $('#btnGuardar').onclick = async () => {
@@ -542,7 +615,7 @@ async function renderPanel() {
   box.innerHTML = '<div class="empty">Cargando panel…</div>';
   const p = await api('/api/panel');
   const ai = idxOf(S.active);
-  const hdr = S.codes.map(c => `<th class="${c === S.active ? 'act' : ''}"><span class="sw" style="background:${color(c)}"></span>${c}</th>`).join('');
+  const hdr = S.codes.map(c => `<th class="${c === S.active ? 'act' : ''}"><span class="sw" style="background:${color(c)}"></span>${AL(c)}</th>`).join('');
   let h = '<div class="pgrid">';
   // tarjetas de MdC
   h += `<div class="card span12"><h2>MdC en el espacio de trabajo <span class="sub">clic = comparar contra ese MdC · celdas distintas = diferencias de contenido vs el MdC seleccionado</span></h2><div class="mcards">`;
@@ -551,15 +624,15 @@ async function renderPanel() {
     const vr = p.versiones.length ? p.versiones[p.versiones.length - 1] : null;
     const estado = vr && vr.recalc && vr.recalc[m.code] ? `recalculado ${vr.id}` : vr ? `guardado ${vr.id}` : 'original';
     h += `<div class="mc${m.code === S.active ? ' on' : ''}" data-code="${m.code}" style="border-top-color:${m.color}">
-      <div class="t" style="color:${m.color}">${m.code}</div><div class="nm">${esc(m.name)}</div>
-      <div class="kv"><span>Celdas distintas vs ${S.active}</span><span>${m.code === S.active ? '—' : NF0.format(p.matriz[ai][i])}</span></div>
+      <div class="t" style="color:${m.color}">${esc(AL(m.code))}</div><div class="nm">${esc(m.name)}</div>
+      <div class="kv"><span>Celdas distintas vs ${AL(S.active)}</span><span>${m.code === S.active ? '—' : NF0.format(p.matriz[ai][i])}</span></div>
       <div class="kv"><span>Celdas editadas</span><span>${pend.celdas}${pend.sin_guardar ? ` <small style="color:#b45309">(${pend.sin_guardar} sin guardar)</small>` : ''}</span></div>
       <div class="kv"><span>Valores</span><span>${estado}</span></div>
       <div class="file">${esc(m.file)}</div></div>`;
   }
   h += '</div></div>';
   // indicadores
-  h += `<div class="card span7"><h2>Indicadores clave <span class="sub">Δ vs ${S.active} · ⟳ = sin recalcular · clic = ir a la celda</span></h2><div class="scroll"><table class="t"><tr><th>Indicador</th>${hdr}</tr>`;
+  h += `<div class="card span7"><h2>Indicadores clave <span class="sub">Δ vs ${AL(S.active)} · ⟳ = sin recalcular · clic = ir a la celda</span></h2><div class="scroll"><table class="t"><tr><th>Indicador</th>${hdr}</tr>`;
   for (const it of p.indicadores) {
     const base = it.values[ai];
     h += `<tr><td class="lab">${esc(it.label)}<small>${esc(it.sheet)}!${it.cell}</small></td>`;
@@ -587,7 +660,7 @@ async function renderPanel() {
   }
   h += '</div>';
   // tarifas
-  h += `<div class="card span12"><h2>${esc(p.tarifas.title)} <span class="sub">color = más caro (rojo) / más barato (verde) que ${S.active}</span></h2><div class="scroll"><table class="t"><tr><th>ID</th><th style="text-align:left">Perfil / concepto</th>${hdr}</tr>`;
+  h += `<div class="card span12"><h2>${esc(p.tarifas.title)} <span class="sub">color = más caro (rojo) / más barato (verde) que ${AL(S.active)}</span></h2><div class="scroll"><table class="t"><tr><th>ID</th><th style="text-align:left">Perfil / concepto</th>${hdr}</tr>`;
   for (const r of p.tarifas.rows) {
     const base = r.values[ai];
     h += `<tr><td>${esc(r.id ?? '')}</td><td class="lab">${esc(r.label)}</td>`;
@@ -619,7 +692,7 @@ async function renderPanel() {
   const mmax = Math.max(1, ...p.matriz.flat());
   h += `<div class="card span6"><h2>Matriz de similitud <span class="sub">n° de celdas con contenido distinto entre cada par (originales)</span></h2><table class="t mx"><tr><th></th>${hdr}</tr>`;
   p.matriz.forEach((row, i) => {
-    h += `<tr><td><b style="color:${color(S.codes[i])}">${S.codes[i]}</b></td>`;
+    h += `<tr><td><b style="color:${color(S.codes[i])}">${AL(S.codes[i])}</b></td>`;
     row.forEach((v, j) => { const a = i === j ? 0 : 0.08 + 0.6 * v / mmax; h += `<td style="background:rgba(245,158,11,${a})">${i === j ? '—' : NF0.format(v)}</td>`; });
     h += '</tr>';
   });
@@ -640,7 +713,7 @@ async function renderPanel() {
       const ex = e.cells[0];
       h += `<tr><td>${esc(e.ts.replace('T', ' '))}</td><td class="lab">${esc(e.label || '')}<small>${esc(String(ex.before ?? '∅'))} → ${esc(String(ex.after ?? '∅'))}</small></td>
         <td class="lab" style="text-align:left">${cells.length > 3 ? `${esc(cells[0])} … (${cells.length})` : cells.map(c => `<a href="#" data-go="${esc(c.replace('!', '|'))}">${esc(c)}</a>`).join(', ')}</td>
-        <td style="text-align:left">${codes.map(c => `<span class="pill" style="background:${color(c)}">${c}</span>`).join('')}</td>
+        <td style="text-align:left">${codes.map(c => `<span class="pill" style="background:${color(c)}">${AL(c)}</span>`).join('')}</td>
         <td><button class="mini" data-rev="${e.id}" title="Deshacer este cambio">Deshacer</button></td></tr>`;
     }
     h += '</table></div>';
@@ -661,10 +734,11 @@ async function renderPanel() {
     const [code, ref] = x.dataset.fix.split('|');
     if (!confirm(`Se registrarán cambios en Dimensionamiento de ${code} para moverlo al layout estándar (etiquetas M:P tomadas de ${ref}). Podrá deshacerlos desde el registro. ¿Continuar?`)) return;
     const r = await api('/api/corregir/realinear', { method: 'POST', body: JSON.stringify({ code, ref }) });
-    toast(`Registradas ${r.entrada ? r.entrada.cells.length : 0} celdas para ${code}`); await refreshAll();
+    toast(`Registradas ${r.entrada ? r.entrada.cells.length : 0} celdas para ${AL(code)}`); await refreshAll();
   });
 }
-async function openAt(sheet, addr) {
+async function openAt(sheet, addr, code) {
+  if (code && S.codes.includes(code) && code !== S.active) setActive(code);
   setView('hoja');
   if (S.sheet !== sheet) await openSheet(sheet);
   goTo(addr);
@@ -672,3 +746,98 @@ async function openAt(sheet, addr) {
 
 /* ---------------------------------------------------------------- inicio */
 boot().catch(e => { $('#loadMsg').textContent = 'Error: ' + e.message; });
+
+/* ---------------------------------------------------------------- color y comentario de la celda (inspector) */
+const PALETA = ['#fff2cc', '#fce4d6', '#e2efda', '#ddebf7', '#ede7f6', '#f8cbad', '#ffc7ce', '#c6efce'];
+function pintarNotaInsp(addr) {
+  const box = $('#insp'); if (!box || !S.sheet) return;
+  const cm = S.fmt.comentarios[addr], nt = S.fmt.notas[addr] || {}, ex = S.fmt.excel[addr];
+  const [ra, rb, ca, cb] = selRange(), n = (rb - ra + 1) * (cb - ca + 1);
+  const div = el('div', { className: 'notabox' });
+  const dep = el('div', { className: 'notabox' });
+  dep.innerHTML = `<h4>Lo ligado <span class="sub">${n > 1 ? n + ' celdas' : addr}</span></h4><button class="mini" id="btnDep">¿Qué depende de esta celda?</button><div id="depRes"></div>`;
+  box.appendChild(dep);
+  $('#btnDep').onclick = verDependientes;
+  div.innerHTML = `<h4>Color y comentario <span class="sub">${n > 1 ? n + ' celdas seleccionadas' : addr}</span></h4>
+    ${ex && ex[0] ? `<div class="hint">Color de Excel: <span class="sw2" style="background:#${ex[0]}"></span> #${ex[0]}</div>` : ''}
+    ${cm ? `<div class="cmx"><b>Comentario de Excel${cm.autor ? ' · ' + esc(cm.autor) : ''}</b><div>${esc(cm.texto).replace(/\n/g, '<br>')}</div></div>` : ''}
+    <div class="pal">${PALETA.map(c => `<button class="swb${nt.color === c ? ' on' : ''}" data-col="${c}" style="background:${c}" title="Pintar ${c}"></button>`).join('')}
+      <input type="color" id="colLibre" value="${nt.color || '#ffff00'}" title="Otro color"><button class="mini" data-col="">Quitar color</button></div>
+    <textarea id="notaTxt" rows="3" placeholder="Comentario propio (p. ej. «regla de BBVA: no tocar», «cambiado el 02-12»)">${esc(nt.nota || '')}</textarea>
+    <div class="acc"><button class="mini primary" id="notaGuardar">Guardar comentario</button>
+      <label class="tog"><input type="checkbox" id="notaAmbito"> en todo el ámbito «Editar en»</label>
+      <a class="hint" href="/api/notas.csv">Exportar notas (CSV)</a></div>
+    <p class="hint">Los colores y comentarios propios se guardan en el proyecto (no modifican los xlsx). ${S.verColores ? '' : 'Los colores de Excel están ocultos (casilla abajo).'}</p>`;
+  box.appendChild(div);
+  const celdas = () => { const out = []; for (let v = ra; v <= rb; v++) for (let c = ca; c <= cb; c++) out.push(addrOf(v, c)); return out; };
+  const claves = () => $('#notaAmbito').checked ? [...S.scope] : [S.active];
+  const enviar = async cuerpo => {
+    try {
+      await api('/api/notas', { method: 'POST', body: JSON.stringify({ claves: claves(), sheet: S.sheet, celdas: celdas(), ...cuerpo }) });
+      await loadFmt(); loadInspector();
+    } catch (e) { toast(e.message, true); }
+  };
+  div.querySelectorAll('[data-col]').forEach(b => b.onclick = () => enviar({ color: b.dataset.col }));
+  $('#colLibre').onchange = e => enviar({ color: e.target.value });
+  $('#notaGuardar').onclick = () => enviar({ nota: $('#notaTxt').value });
+  $('#notaTxt').addEventListener('keydown', e => e.stopPropagation());
+}
+
+/* ---------------------------------------------------------------- lo ligado: dependencias e impacto */
+async function marcarDependientes(code, sheet, celdas, silencioso = false) {
+  if (!celdas || !celdas.length) return;
+  try {
+    const r = await api('/api/dependencias', { method: 'POST', body: JSON.stringify({ code, sheet, celdas: celdas.slice(0, 200), hoja_vista: S.sheet }) });
+    if (code !== S.active) return;
+    S.pendOrigen = { code, sheet, celdas };
+    S.pend = new Set(r.en_hoja[S.sheet] || []);
+    renderGrid();
+    if (!silencioso && r.total) {
+      const auto = S.estado && S.estado.libreoffice;
+      toast(`${celdas.length > 1 ? celdas.length + ' celdas alimentan' : celdas[0] + ' alimenta'} ${NF0.format(r.total)}${r.cortado ? '+' : ''} celdas de ${AL(code)}`
+        + (r.anexo.length ? ` · ${r.anexo.length} líneas del Anexo` : '') + (r.claves.includes('PRICING!H27') ? ' · el precio total' : '')
+        + (auto ? ' · recalculando en segundo plano…' : ''));
+    }
+  } catch (e) { /* informativo */ }
+}
+async function verDependientes() {
+  const [ra, rb, ca, cb] = selRange(), celdas = [];
+  for (let v = ra; v <= rb; v++) for (let c = ca; c <= cb; c++) celdas.push(addrOf(v, c));
+  const box = $('#depRes'); if (!box) return;
+  box.innerHTML = '<div class="hint">Buscando… (la primera vez arma el mapa de fórmulas del MdC, ≈ 20 s)</div>';
+  try {
+    const r = await api('/api/dependencias', { method: 'POST', body: JSON.stringify({ code: S.active, sheet: S.sheet, celdas: celdas.slice(0, 200), hoja_vista: S.sheet }) });
+    S.pend = new Set(r.en_hoja[S.sheet] || []); renderGrid();
+    box.innerHTML = r.total ? `<div><b>${NF0.format(r.total)}${r.cortado ? '+' : ''}</b> celdas dependen de ${celdas.length > 1 ? 'la selección' : celdas[0]} en ${esc(AL(S.active))} (por fórmulas; puede incluir celdas que no cambien de valor).</div>
+      ${r.claves.length ? `<div class="hint">Llega a: ${r.claves.map(esc).join(', ')}</div>` : ''}
+      <table class="t"><tr><th>Hoja</th><th>Celdas</th></tr>${r.por_hoja.slice(0, 10).map(([h, n, ej]) => `<tr><td><a href="#" data-dep="${esc(h)}|${esc(ej[0])}">${esc(h)}</a></td><td>${NF0.format(n)}</td></tr>`).join('')}</table>
+      ${r.anexo.length ? `<div class="hint" style="margin-top:6px"><b>Líneas del Anexo dentro del MdC (${r.anexo.length}):</b> ${r.anexo.slice(0, 14).map(a => `${esc(a[0].slice(0, 2))} ${esc(a[2])}`).join(' · ')}${r.anexo.length > 14 ? ' …' : ''}</div>` : '<div class="hint">No llega a las líneas del Anexo.</div>'}
+      ${r.dinamicas ? '<div class="hint">El MdC tiene fórmulas con INDIRECT/OFFSET: esas dependencias no se siguen.</div>' : ''}
+      <div class="hint">En la grilla quedan marcadas con borde violeta. Lo exacto (qué valores cambian) se ve al terminar el recálculo.</div>`
+      : `<div class="hint">Ninguna fórmula de ${esc(AL(S.active))} usa ${celdas.length > 1 ? 'esta selección' : celdas[0]}.</div>`;
+    box.querySelectorAll('[data-dep]').forEach(a => a.onclick = ev => { ev.preventDefault(); const [h, x] = a.dataset.dep.split('|'); S.pendOrigen = { code: S.active, sheet: S.sheet, celdas }; openAt(h, x); });
+  } catch (e) { box.innerHTML = `<div class="warn">${esc(e.message)}</div>`; }
+}
+async function mostrarImpacto() {
+  let d; try { d = await api('/api/impacto'); } catch (e) { return; }
+  const imp = Object.entries(d.impacto || {}); if (!imp.length) return;
+  const pct = v => v == null ? '—' : (v > 0 ? '+' : '') + PCT.format(v);
+  let h = `<h2>Qué cambió al recalcular <span class="sub">versión ${esc(d.version)} · valores antes y después</span></h2>`;
+  for (const [code, x] of imp) {
+    h += `<h3>${esc(AL(code))} · ${NF0.format(x.celdas)} celdas con otro valor</h3>
+      <div class="hint">${x.totales.map(([k, a, b]) => `${esc(k)}: ${fmt(a)} → <b>${fmt(b)}</b> (${typeof a === 'number' && a ? pct(b / a - 1) : '—'})`).join(' · ')}</div>
+      <div class="hint">Por hoja: ${x.por_hoja.slice(0, 10).map(([s, n]) => `${esc(s)} ${NF0.format(n)}`).join(' · ')}</div>`;
+    if (x.anexo.length) {
+      h += `<div class="scroll" style="max-height:280px"><table class="t"><tr><th>Hoja</th><th>Fila</th><th>ID</th><th style="text-align:left">Perfil</th><th>Fee A1 antes</th><th>después</th><th>Δ</th></tr>`
+        + x.anexo.map(a => `<tr><td>${esc(a[0])}</td><td>${a[1]}</td><td>${esc(a[2] ?? '')}</td><td class="lab" style="text-align:left">${esc(a[3] ?? '')}</td><td>${fmt(a[4])}</td><td><b>${fmt(a[5])}</b></td><td class="dif">${pct(a[6])}</td></tr>`).join('') + '</table></div>';
+    } else h += '<div class="hint">Ninguna línea del Anexo cambió su Fee A1.</div>';
+  }
+  h += `<p class="hint">Para llevarlo al Anexo 7: vista Libro → «Actualizar todo» (reutiliza este recálculo).</p><div class="mfoot"><button class="primary" id="impOk">Entendido</button></div>`;
+  $('#impBox').innerHTML = h; $('#impModal').hidden = false;
+  $('#impOk').onclick = () => { $('#impModal').hidden = true; };
+}
+(async function autoRecalcUI() {
+  const cb = $('#optAuto'); if (!cb) return;
+  try { const a = await api('/api/auto-recalc'); cb.checked = a.activo; cb.disabled = !a.libreoffice; if (!a.libreoffice) cb.parentElement.title = 'Requiere LibreOffice instalado'; } catch (e) { }
+  cb.onchange = async () => { try { const a = await api('/api/auto-recalc', { method: 'POST', body: JSON.stringify({ activo: cb.checked }) }); cb.checked = a.activo; toast(a.activo ? 'Recálculo al editar activado' : 'Recálculo al editar desactivado: use «Actualizar todo» o «Recalcular»'); } catch (e) { toast(e.message, true); } };
+})();
