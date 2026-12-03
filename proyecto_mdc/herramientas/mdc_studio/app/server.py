@@ -33,9 +33,16 @@ class AutoRecalc:
     editando). Se puede desactivar; requiere LibreOffice."""
     ESPERA = 6
 
+    REINICIAR_HASTA = 50     # % de avance hasta el que conviene cancelar y recalcular todo junto
+
     def __init__(self):
         self.timer = None
+        self.cuando = None       # hora (time.time) del próximo recálculo programado
         self.lock = threading.Lock()
+
+    def faltan(self):
+        import time
+        return max(0, round(self.cuando - time.time())) if self.cuando else None
 
     def activo(self, w):
         return w.puede_recalcular() and (w._load_json('config_app.json', {}) or {}).get('auto_recalc', True)
@@ -47,14 +54,26 @@ class AutoRecalc:
         with self.lock:
             if self.timer:
                 self.timer.cancel()
+            import time
+            self.cuando = time.time() + (segundos or self.ESPERA)
             self.timer = threading.Timer(segundos or self.ESPERA, self._correr, args=(w,))
             self.timer.daemon = True
             self.timer.start()
 
     def _correr(self, w):
+        import time
+        self.cuando = None
         if w is not WS:                                   # se cambió de proyecto
             return
-        if w.index_job.running or w.recalc_job.running or (LIB is not None and LIB.job['running']):
+        j = w.recalc_job
+        if j.running and getattr(j, 'firma', None) is not None and w._firma() != j.firma \
+                and j.motor == 'LibreOffice' and j.progreso()[0] < self.REINICIAR_HASTA:
+            w.cancelar_recalc()                           # hubo más ediciones al poco de empezar: todo junto
+            for _ in range(40):
+                if not j.running:
+                    break
+                time.sleep(.25)
+        if w.index_job.running or j.running or (LIB is not None and LIB.job['running']):
             self.programar(8)
             return
         w.clasificar_inertes()                            # comentarios, etiquetas…: no piden recálculo
@@ -150,7 +169,7 @@ def estado():
                            'state': meta['state'], 'present': meta['present']})
     return {'mdcs': [{k: m[k] for k in ('code', 'name', 'color', 'file')} for m in w.mdcs],
             'otros': w.others, 'ready': w.ready, 'indexado': w.index_job.as_dict(),
-            'recalculo': w.recalc_job.as_dict(), 'hojas': sheets,
+            'recalculo': w.recalc_job.as_dict(), 'hojas': sheets, 'auto_en': AUTO.faltan(),
             'cambios': len(w.journal), 'versiones': w.versions[-10:],
             'pendientes': w.pending_by_code() if w.ready else {},
             'libreoffice': w.puede_recalcular(), 'recalculador': w.recalculador(), 'workspace': w.root}
@@ -230,6 +249,24 @@ async def anexo_vivo_auto(req: Request):
 def auto_recalc_estado():
     w = ws()
     return {'activo': AUTO.activo(w), 'libreoffice': w.puede_recalcular(), 'recalculador': w.recalculador(), 'pendientes': w.codigos_pendientes() if w.ready else []}
+
+
+@app.post('/api/recalcular/cancelar')
+def recalcular_cancelar():
+    return {'ok': ws().cancelar_recalc()}
+
+
+@app.post('/api/registro/rehacer')
+async def rehacer(req: Request):
+    """Ctrl+Y: vuelve a aplicar una entrada deshecha (la misma, con su id)."""
+    w = need_ready()
+    b = await _body(req)
+    try:
+        e = w.rehacer(b.get('entrada') or {})
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    AUTO.programar()
+    return {'ok': True, 'entrada': e}
 
 
 @app.post('/api/auto-recalc')

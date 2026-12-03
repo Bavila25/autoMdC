@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from collections import OrderedDict
 
@@ -131,10 +132,44 @@ def parse_input(text):
 class Job:
     def __init__(self, name):
         self.name, self.done, self.total, self.msg, self.running, self.error = name, 0, 0, '', False, None
+        self.items = {}          # recálculo: código -> {estado, esperado, ini, seg}
+        self.t0, self.fase, self.motor, self.workers = None, '', '', 1
+        self.cancelar, self.procs, self.firma = False, [], None
+
+    def progreso(self):
+        """(porcentaje 0-100, segundos restantes estimados) a partir de lo que tardó cada MdC antes."""
+        if not self.items:
+            return (100 * self.done / self.total if self.total else 0), None
+        now, parte, rest_run, rest_cola = time.time(), 0.0, [], 0.0
+        for it in self.items.values():
+            esp = max(it.get('esperado') or 120, 5)
+            if it['estado'] in ('listo', 'error'):
+                parte += 1
+            elif it['estado'] == 'calculando':
+                t = now - it['ini']
+                parte += min(t / esp, .97) * .9
+                rest_run.append(max(esp - t, 3))
+            elif it['estado'] == 'leyendo':
+                parte += .93
+                rest_run.append(5)
+            else:
+                rest_cola += esp
+        pct = 95 * parte / len(self.items)
+        if self.fase == 'comparando':
+            pct = 97
+        eta = max(max(rest_run, default=0), (sum(rest_run) + rest_cola) / max(self.workers, 1)) + (8 if self.fase != 'comparando' else 4)
+        return round(pct, 1), round(eta)
 
     def as_dict(self):
+        pct, eta = self.progreso() if self.running else (100 if self.total else 0, None)
         return {'name': self.name, 'done': self.done, 'total': self.total, 'msg': self.msg,
-                'running': self.running, 'error': self.error}
+                'running': self.running, 'error': self.error, 'pct': pct, 'eta': eta, 'fase': self.fase,
+                'cancelado': bool(self.cancelar and not self.running),
+                'motor': self.motor, 'workers': self.workers,
+                'transcurrido': round(time.time() - self.t0) if self.t0 and self.running else None,
+                'items': [{'code': c, 'estado': it['estado'],
+                           'seg': it.get('seg') or (round(time.time() - it['ini']) if it.get('ini') else None),
+                           'esperado': round(it.get('esperado') or 0)} for c, it in self.items.items()]}
 
 
 class Workspace:
@@ -431,16 +466,28 @@ class Workspace:
                 return v
         return None
 
-    def _values_override(self, code, sheet):
-        """Valores recalculados de la última versión recalculada (si existe)."""
-        v = self.latest_recalc()
-        if not v or code not in v['recalc']:
-            return None, None
+    def recalc_vigente(self, code, v=None):
+        """Ruta recalculada válida de ese MdC en la versión v (o la última recalculada), o None.
+        No vale si el original es más nuevo (se editó en Excel, se releyó o se subió otro archivo)."""
+        v = v if v is not None else self.latest_recalc()
+        if not v or code not in (v.get('recalc') or {}):
+            return None
         path = v['recalc'][code]
         try:
-            if os.path.abspath(path) == os.path.abspath(self.by_code(code)['path']):
-                return None, None                    # sin cambios: se usan los valores guardados del original
-        except KeyError:
+            orig = self.by_code(code)['path']
+            if os.path.abspath(path) == os.path.abspath(orig):
+                return None                              # sin cambios: valores guardados del original
+            if os.path.getmtime(orig) > os.path.getmtime(path):
+                return None                              # el original cambió después de ese recálculo
+        except (KeyError, OSError):
+            return None
+        return path
+
+    def _values_override(self, code, sheet):
+        """Valores recalculados de la última versión recalculada (si existe y sigue vigente)."""
+        v = self.latest_recalc()
+        path = self.recalc_vigente(code, v)
+        if path is None:
             return None, None
         key = ('vals', path, sheet)
         if key not in self._raw_mem:
@@ -586,9 +633,12 @@ class Workspace:
                     if row is None:
                         row = cells[a] = [[None, None, 0] for _ in range(n)]
                     row[i][0] = c
-                    row[i][1] = vals.get(a) if vals is not None else v
+                    calc = is_formula(c) or isinstance(c, dict)     # una constante vale lo que dice el archivo
+                    row[i][1] = vals.get(a) if (vals is not None and calc) else v
                 if vals is not None:
                     for a, v in vals.items():
+                        if a in d and not (is_formula(d[a][0]) or isinstance(d[a][0], dict)):
+                            continue
                         row = cells.get(a)
                         if row is None:
                             row = cells[a] = [[None, None, 0] for _ in range(n)]
@@ -610,6 +660,8 @@ class Workspace:
                     if included is None or eid not in included:
                         row[i][2] |= 2
                         row[i][1] = None if is_formula(content) else content
+                    elif not (is_formula(content) or isinstance(content, dict)):
+                        row[i][1] = content              # constante editada: su valor es ella misma
             # margen en vivo: precios simulados al instante (exactos) mientras no se recalcula
             for code in self.codes:
                 sim = (self._sim_margen(code) or {}).get(sheet)
@@ -853,6 +905,25 @@ class Workspace:
         cur = self.overlay.get((code, sheet, addr.upper()))
         return cur[0] if cur else self.original_content(code, sheet, addr.upper())
 
+    def rehacer(self, entry):
+        """Vuelve a aplicar una entrada deshecha (Ctrl+Y). Solo si sus celdas siguen como las dejó el deshacer."""
+        with self.lock:
+            if not entry.get('id') or not entry.get('cells'):
+                raise ValueError('Nada que rehacer.')
+            if any(e['id'] == entry['id'] for e in self.journal):
+                raise ValueError('Esa edición ya está aplicada.')
+            for c in entry['cells']:
+                if c['code'] not in self.codes:
+                    raise ValueError(f"El MdC {c['code']} ya no está en el proyecto.")
+                if canon(self.contenido_actual(c['code'], c['sheet'], c['addr'])) != canon(c['before']):
+                    raise ValueError(f"{c['sheet']}!{c['addr']} cambió después de deshacer; no se puede rehacer.")
+            e = {'id': entry['id'], 'ts': now_iso(), 'label': entry.get('label', ''),
+                 'cells': [{k: c[k] for k in ('code', 'sheet', 'addr', 'before', 'after')} for c in entry['cells']]}
+            self.journal.append(e)
+            self._save_json('journal.json', self.journal)
+            self._rebuild_overlay()
+            return e
+
     def revert(self, entry_id):
         with self.lock:
             self.journal = [e for e in self.journal if e['id'] != entry_id]
@@ -962,30 +1033,33 @@ class Workspace:
         return self.recalculador() is not None
 
     @staticmethod
-    def _recalc_excel(src, out):
-        """Copia src en out, la abre con Excel (oculto), recalcula todo y guarda. Requiere pywin32."""
-        import pythoncom
+    def _excel_app():
+        """Una instancia de Excel oculta, en cálculo manual (así cada libro se calcula una sola vez)."""
         import win32com.client
+        xl = win32com.client.DispatchEx('Excel.Application')
+        xl.Visible = False
+        xl.DisplayAlerts = False
+        xl.AskToUpdateLinks = False
+        xl.EnableEvents = False
+        xl.ScreenUpdating = False
+        tmp = xl.Workbooks.Add()                          # Calculation solo se puede cambiar con un libro abierto
+        xl.Calculation = -4135                            # xlCalculationManual: no calcula al abrir
+        xl.CalculateBeforeSave = False
+        tmp.Close(SaveChanges=False)
+        return xl
+
+    @staticmethod
+    def _recalc_excel(src, out, xl):
+        """Copia src en out, la abre en Excel, recalcula todo una vez y guarda."""
         shutil.copy2(src, out)
-        pythoncom.CoInitialize()
-        xl = None
+        wb = xl.Workbooks.Open(os.path.abspath(out), UpdateLinks=0, ReadOnly=False)
         try:
-            xl = win32com.client.DispatchEx('Excel.Application')
-            xl.Visible = False
-            xl.DisplayAlerts = False
-            xl.AskToUpdateLinks = False
-            xl.EnableEvents = False
-            wb = xl.Workbooks.Open(os.path.abspath(out), UpdateLinks=0, ReadOnly=False)
             xl.CalculateFull()
+            xl.Calculation = -4105                        # automático otra vez (nada queda pendiente: no recalcula)
             wb.Save()
-            wb.Close(SaveChanges=False)
+            xl.Calculation = -4135
         finally:
-            if xl is not None:
-                try:
-                    xl.Quit()
-                except Exception:
-                    pass
-            pythoncom.CoUninitialize()
+            wb.Close(SaveChanges=False)
 
     def start_recalc(self, vid=None):
         v = next((x for x in self.versions if x['id'] == vid), None) if vid else (self.versions[-1] if self.versions else None)
@@ -1011,7 +1085,10 @@ class Workspace:
         if not prev or 'firma' not in prev:
             return [c for c in self.codes if firma[c]]
         pf = prev['firma']
-        return [c for c in self.codes if firma[c] != pf.get(c, []) or (firma[c] and c not in (prev.get('recalc') or {}))]
+        rec = prev.get('recalc') or {}
+        return [c for c in self.codes if firma[c] != pf.get(c, []) or (firma[c] and c not in rec)
+                or (firma[c] and c in rec and self.recalc_vigente(c, prev) is None
+                    and os.path.abspath(rec[c]) != os.path.abspath(self.by_code(c)['path']))]
 
     def recalc_parcial(self, nota='Recálculo automático'):
         """Guarda versión y recalcula SOLO los MdC con cambios; los demás conservan sus valores válidos."""
@@ -1025,8 +1102,8 @@ class Workspace:
             c = m['code']
             if c in pend:
                 continue
-            base[c] = prev['recalc'][c] if prev and c in (prev.get('recalc') or {}) else m['path']
-        prev_paths = {c: (prev['recalc'][c] if prev and c in (prev.get('recalc') or {}) else self.by_code(c)['path']) for c in pend}
+            base[c] = self.recalc_vigente(c, prev) or m['path']
+        prev_paths = {c: self.recalc_vigente(c, prev) or self.by_code(c)['path'] for c in pend}
 
         def impacto():                                   # antes de dar el recálculo por terminado
             self.recalc_job.msg = 'Comparando valores antes y después…'
@@ -1036,7 +1113,9 @@ class Workspace:
                     self._save_json('versiones.json', self.versions)
             except Exception as e:  # el impacto es informativo
                 v['impacto_error'] = str(e)
+        self.recalc_job.firma = v['firma']                # para saber si hubo ediciones durante el recálculo
         self._recalc(v, solo=set(pend), base=base, despues=impacto)
+        self.recalc_job.firma = None
         return v
 
     def _valores_libro(self, code, path):
@@ -1076,55 +1155,118 @@ class Workspace:
                for k in ('PRICING!H27', 'DASHBOARD!D20')]
         return {'celdas': total, 'por_hoja': sorted(por_hoja, key=lambda x: -x[1])[:20], 'anexo': anexo, 'totales': tot}
 
-    def _recalc(self, v, workers=3, solo=None, base=None, despues=None):
-        """Recalcula los archivos de la versión con LibreOffice (varios procesos en paralelo).
+    def _tiempos(self):
+        return self._load_json(os.path.join('.cache', 'tiempos_recalculo.json'), {})
+
+    def _workers(self, n, motor):
+        """Procesos en paralelo: LibreOffice según los núcleos del PC; Excel, dos instancias."""
+        if motor == 'Excel':
+            return max(1, min(n, 2))
+        cpu = os.cpu_count() or 4
+        return max(1, min(n, cpu - 1 if cpu > 2 else cpu, 6))
+
+    def cancelar_recalc(self):
+        """Detiene el recálculo en curso (los MdC ya listos no se guardan: se vuelve a pedir con todo junto)."""
+        job = self.recalc_job
+        if not job.running:
+            return False
+        job.cancelar = True
+        for p in list(job.procs):
+            self._matar(p)
+        return True
+
+    @staticmethod
+    def _matar(proc):
+        """Termina el proceso y sus hijos (soffice lanza soffice.bin)."""
+        try:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)], capture_output=True, timeout=20)
+            else:
+                import signal
+                os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _recalc(self, v, workers=None, solo=None, base=None, despues=None):
+        """Recalcula los archivos de la versión con LibreOffice (varios procesos en paralelo) o Excel.
         solo: recalcular solo esos códigos; base: rutas ya válidas para el resto."""
         from concurrent.futures import ThreadPoolExecutor
         job = self.recalc_job
         items = [(c, p) for c, p in v['files'].items() if not solo or c in solo]
-        job.running, job.error, job.done, job.total = True, None, 0, len(items)
         soffice = self.soffice_path()
         motor = 'LibreOffice' if soffice else 'Excel'
-        if not soffice:
-            workers = 1                                   # Excel: de a un libro
+        workers = workers or self._workers(len(items), motor)
+        tiempos = self._tiempos()
+        defecto = 150 if soffice else 240
+        job.running, job.error, job.done, job.total = True, None, 0, len(items)
+        job.t0, job.fase, job.motor, job.workers, job.cancelar, job.procs = time.time(), 'recalculando', motor, workers, False, []
+        job.items = {c: {'estado': 'espera', 'esperado': tiempos.get(f'{motor}:{c}', defecto)} for c, _ in items}
         outdir = os.path.join(v['dir'], '_recalculado')
         os.makedirs(outdir, exist_ok=True)
         done, errors = {}, []
+        local = threading.local()
+        excels = []
 
         def one(item):
             code, path = item
+            it = job.items[code]
+            if job.cancelar:
+                it['estado'] = 'error'
+                return
+            it['estado'], it['ini'] = 'calculando', time.time()
             prof = tempfile.mkdtemp(prefix='mdc_lo_')
             try:
-                if not soffice:                           # sin LibreOffice: Excel por COM (Windows)
-                    sub = os.path.join(outdir, code)
-                    os.makedirs(sub, exist_ok=True)
-                    out = os.path.join(sub, os.path.basename(path))
-                    self._recalc_excel(path, out)
-                    self._store_values(out)
-                    done[code] = out
-                    return
-                os.makedirs(os.path.join(prof, 'user'), exist_ok=True)
-                with open(os.path.join(prof, 'user', 'registrymodifications.xcu'), 'w', encoding='utf-8') as fh:
-                    fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
-                             'xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
-                             '<item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>0</value></prop></item>'
-                             '</oor:items>')
-                prof_url = 'file:///' + prof.replace('\\', '/').lstrip('/')
                 sub = os.path.join(outdir, code)
                 os.makedirs(sub, exist_ok=True)
-                entrada = path                            # copia compatible: 'Hoja'!#REF! -> #REF! (como Excel)
-                os.makedirs(os.path.join(prof, 'entrada'), exist_ok=True)
-                comp = os.path.join(prof, 'entrada', os.path.basename(path))
-                if xlsx_io.compat_libreoffice(path, comp):
-                    entrada = comp
-                subprocess.run([soffice, f'-env:UserInstallation={prof_url}', '--headless', '--norestore',
-                                '--convert-to', 'xlsx', '--outdir', sub, entrada],
-                               check=True, timeout=1800, capture_output=True)
                 out = os.path.join(sub, os.path.basename(path))
+                if not soffice:                           # sin LibreOffice: Excel por COM (Windows)
+                    if getattr(local, 'xl', None) is None:
+                        import pythoncom
+                        pythoncom.CoInitialize()
+                        local.xl = self._excel_app()
+                        excels.append(local.xl)
+                    self._recalc_excel(path, out, local.xl)
+                else:
+                    os.makedirs(os.path.join(prof, 'user'), exist_ok=True)
+                    with open(os.path.join(prof, 'user', 'registrymodifications.xcu'), 'w', encoding='utf-8') as fh:
+                        fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
+                                 'xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+                                 '<item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>0</value></prop></item>'
+                                 '</oor:items>')
+                    prof_url = 'file:///' + prof.replace('\\', '/').lstrip('/')
+                    entrada = path                        # copia compatible: 'Hoja'!#REF! -> #REF! (como Excel)
+                    os.makedirs(os.path.join(prof, 'entrada'), exist_ok=True)
+                    comp = os.path.join(prof, 'entrada', os.path.basename(path))
+                    if xlsx_io.compat_libreoffice(path, comp):
+                        entrada = comp
+                    proc = subprocess.Popen([soffice, f'-env:UserInstallation={prof_url}', '--headless', '--norestore',
+                                             '--convert-to', 'xlsx', '--outdir', sub, entrada],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                            **({'start_new_session': True} if os.name != 'nt' else {}))
+                    job.procs.append(proc)
+                    try:
+                        _, err = proc.communicate(timeout=1800)
+                    except subprocess.TimeoutExpired:
+                        self._matar(proc)
+                        raise
+                    finally:
+                        job.procs.remove(proc)
+                    if job.cancelar:
+                        raise RuntimeError('cancelado')
+                    if proc.returncode != 0 or not os.path.exists(out):
+                        raise RuntimeError((err or b'').decode('utf-8', 'replace')[-300:] or f'código {proc.returncode}')
+                it['estado'] = 'leyendo'
                 self._store_values(out)
                 done[code] = out
+                it['seg'] = round(time.time() - it['ini'])
+                it['estado'] = 'listo'
             except Exception as e:
-                errors.append(f'{code}: {type(e).__name__}: {e}')
+                it['estado'] = 'error'
+                if not job.cancelar:
+                    errors.append(f'{code}: {type(e).__name__}: {e}')
             finally:
                 shutil.rmtree(prof, ignore_errors=True)
                 job.done += 1
@@ -1134,6 +1276,23 @@ class Workspace:
         try:
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 list(ex.map(one, items))
+            for xl in excels:
+                try:
+                    xl.Quit()
+                except Exception:  # noqa: BLE001
+                    pass
+            if job.cancelar:
+                job.msg = 'Cancelado'
+                return
+            # lo aprendido: cuánto tarda cada MdC (para el porcentaje y el tiempo restante de la próxima vez)
+            for c, it in job.items.items():
+                if it['estado'] == 'listo' and it.get('seg'):
+                    k = f'{motor}:{c}'
+                    tiempos[k] = round(.5 * tiempos[k] + .5 * it['seg'], 1) if k in tiempos else it['seg']
+            try:
+                self._save_json(os.path.join('.cache', 'tiempos_recalculo.json'), tiempos)
+            except OSError:
+                pass
             with self.lock:
                 v['recalc'] = {**(base or {}), **done}
                 self._simcache = {}
@@ -1142,12 +1301,14 @@ class Workspace:
                 self._raw_mem = OrderedDict((k, x) for k, x in self._raw_mem.items() if k[0] != 'vals')
                 self._unified.clear()
             if despues and not errors:
+                job.fase = 'comparando'
                 despues()
             job.msg = 'Listo'
             if errors:
                 job.error = '; '.join(errors)
         finally:
             job.running = False
+            job.fase = ''
 
     # ------------------------------------------------------------------ panel de observabilidad
     def value_at(self, sheet, addr):

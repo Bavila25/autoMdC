@@ -168,3 +168,53 @@ class CrearMdcTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(BLQ, 'requiere el MdC de Bloques en proyecto_mdc/MdC_originales')
+class ValoresVigentesTests(unittest.TestCase):
+    """Un recálculo anterior no debe tapar lo que dice el archivo original (caso L7: contenido 7, se veía 360)."""
+
+    def test_recalculo_viejo_no_tapa_el_original(self):
+        import shutil
+        from app import xlsx_io
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / 'originales').mkdir()
+            orig = root / 'originales' / os.path.basename(BLQ[0])
+            shutil.copy(BLQ[0], orig)
+            os.utime(orig, (time.time() - 100, time.time() - 100))
+            w = Workspace(str(root))
+            w.start_index()
+            esperar(w)
+            code, hoja = w.mdcs[0]['code'], 'Costos Relacionados'
+            antes = w.cell_detail(hoja, 'L7', code)['per'][0]
+            rec = root / 'rec.xlsx'
+            xlsx_io.write_package(str(orig), str(rec), {hoja: {'L7': 360}}, {})
+            w.versions = [{'id': 'v', 'dir': t, 'files': {}, 'entries': [], 'firma': {}, 'recalc': {code: str(rec)}}]
+            w._unified.clear()
+            self.assertEqual(w.recalc_vigente(code), str(rec))
+            p = w.cell_detail(hoja, 'L7', code)['per'][0]
+            self.assertEqual(p['value'], antes['content'])        # constante: vale lo que dice el archivo
+            os.utime(orig, None)                                   # el original cambia después (Excel, releer, subir)
+            self.assertIsNone(w.recalc_vigente(code))
+
+    def test_rehacer(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / 'originales').mkdir()
+            os.symlink(BLQ[0], root / 'originales' / os.path.basename(BLQ[0]))
+            w = Workspace(str(root))
+            w.start_index()
+            esperar(w)
+            code = w.mdcs[0]['code']
+            e = w.edit('PRICING', [{'code': code, 'addr': 'H301', 'content': 5}])
+            w.revert(e['id'])
+            self.assertIsNone(w.contenido_actual(code, 'PRICING', 'H301'))
+            w.rehacer(e)
+            self.assertEqual(w.contenido_actual(code, 'PRICING', 'H301'), 5)
+            with self.assertRaises(ValueError):                   # ya aplicada
+                w.rehacer(e)
+            w.revert(e['id'])
+            w.edit('PRICING', [{'code': code, 'addr': 'H301', 'content': 9}])
+            with self.assertRaises(ValueError):                   # la celda cambió después de deshacer
+                w.rehacer(e)
