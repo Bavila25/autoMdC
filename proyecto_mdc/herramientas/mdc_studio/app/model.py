@@ -1058,8 +1058,13 @@ class Workspace:
                 prof_url = 'file:///' + prof.replace('\\', '/').lstrip('/')
                 sub = os.path.join(outdir, code)
                 os.makedirs(sub, exist_ok=True)
+                entrada = path                            # copia compatible: 'Hoja'!#REF! -> #REF! (como Excel)
+                os.makedirs(os.path.join(prof, 'entrada'), exist_ok=True)
+                comp = os.path.join(prof, 'entrada', os.path.basename(path))
+                if xlsx_io.compat_libreoffice(path, comp):
+                    entrada = comp
                 subprocess.run([soffice, f'-env:UserInstallation={prof_url}', '--headless', '--norestore',
-                                '--convert-to', 'xlsx', '--outdir', sub, path],
+                                '--convert-to', 'xlsx', '--outdir', sub, entrada],
                                check=True, timeout=1800, capture_output=True)
                 out = os.path.join(sub, os.path.basename(path))
                 self._store_values(out)

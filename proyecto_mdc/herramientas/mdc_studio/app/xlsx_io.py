@@ -232,6 +232,40 @@ def _patch_sheet(xml_bytes, edits, translated):
     return etree.tostring(root, xml_declaration=True, encoding='UTF-8', standalone=True)
 
 
+REF_HOJA = re.compile(r"(?:'(?:[^']|'')+'|&apos;(?:(?!&apos;).)+&apos;|[A-Za-z_][\w\.]*)!#REF!")
+
+
+def compat_libreoffice(src, dst):
+    """Copia del libro para recalcular con LibreOffice: 'Hoja'!#REF! -> #REF! dentro de las fórmulas.
+
+    Excel trata una referencia rota con nombre de hoja como un error que SI.ERROR atrapa; LibreOffice da #VALUE! a toda
+    la fórmula (p. ej. HNP COSTS!BV491:BY494 y INCOMES DETAIL!BV537:CF537 en los MdC Ver2.0). Para Excel ambas formas
+    son el mismo #REF!, así que el resultado del recálculo coincide con Excel. Solo toca la copia; nunca el original.
+    -> número de fórmulas adaptadas (0 = no se escribió dst)."""
+    n = 0
+    with zipfile.ZipFile(src) as zin:
+        nuevos = {}
+        for it in zin.infolist():
+            if it.filename.startswith('xl/worksheets/') and it.filename.endswith('.xml'):
+                x = zin.read(it.filename).decode('utf-8')
+                if '#REF!' not in x:
+                    continue
+                def f(m):
+                    nonlocal n
+                    t, k = REF_HOJA.subn('#REF!', m.group(2))
+                    n += 1 if k else 0
+                    return m.group(1) + t + m.group(3)
+                y = re.sub(r'(<f(?:\s[^>]*)?>)(.*?)(</f>)', f, x, flags=re.S)
+                if y != x:
+                    nuevos[it.filename] = y.encode('utf-8')
+        if not n:
+            return 0
+        with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for it in zin.infolist():
+                zout.writestr(it, nuevos.get(it.filename) or zin.read(it.filename))
+    return n
+
+
 def write_package(src, dst, edits_by_sheet, translated_by_sheet):
     """Copia src -> dst aplicando cambios. edits_by_sheet: {hoja: {addr: contenido}}."""
     paths = sheet_xml_paths(src)
