@@ -491,7 +491,7 @@ class Workspace:
             return None, None
         key = ('vals', path, sheet)
         if key not in self._raw_mem:
-            d = path + '.valores'
+            d = xlsx_io.ruta_larga(path + '.valores')
             idx_p = os.path.join(d, 'indice.json')
             if not os.path.exists(idx_p):
                 self._store_values(path)
@@ -507,7 +507,7 @@ class Workspace:
     @staticmethod
     def _store_values(path):
         data = xlsx_io.read_values(path)
-        d = path + '.valores'
+        d = xlsx_io.ruta_larga(path + '.valores')
         os.makedirs(d, exist_ok=True)
         idx = {}
         for n, (s, vals) in enumerate(data.items()):
@@ -1050,16 +1050,23 @@ class Workspace:
 
     @staticmethod
     def _recalc_excel(src, out, xl):
-        """Copia src en out, la abre en Excel, recalcula todo una vez y guarda."""
-        shutil.copy2(src, out)
-        wb = xl.Workbooks.Open(os.path.abspath(out), UpdateLinks=0, ReadOnly=False)
+        """Recalcula src con Excel y deja el resultado en out. Excel trabaja en una carpeta temporal de ruta corta
+        (no abre ni guarda rutas de más de 218 caracteres); luego se mueve a out."""
+        tmp = tempfile.mkdtemp(prefix='mdc_xl_')
         try:
-            xl.CalculateFull()
-            xl.Calculation = -4105                        # automático otra vez (nada queda pendiente: no recalcula)
-            wb.Save()
-            xl.Calculation = -4135
+            t = os.path.join(tmp, 'libro' + os.path.splitext(out)[1])
+            shutil.copyfile(xlsx_io.ruta_larga(src), t)
+            wb = xl.Workbooks.Open(t, UpdateLinks=0, ReadOnly=False)
+            try:
+                xl.CalculateFull()
+                xl.Calculation = -4105                    # automático otra vez (nada queda pendiente: no recalcula)
+                wb.Save()
+                xl.Calculation = -4135
+            finally:
+                wb.Close(SaveChanges=False)
+            shutil.move(t, xlsx_io.ruta_larga(out))
         finally:
-            wb.Close(SaveChanges=False)
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def start_recalc(self, vid=None):
         v = next((x for x in self.versions if x['id'] == vid), None) if vid else (self.versions[-1] if self.versions else None)
@@ -1122,7 +1129,7 @@ class Workspace:
         m = self.by_code(code)
         if os.path.abspath(path) == os.path.abspath(m['path']):
             return {s: {a: e[1] for a, e in (self._sheet(m, s) or {}).items()} for s in self._book_index(m)}
-        d = path + '.valores'
+        d = xlsx_io.ruta_larga(path + '.valores')
         if not os.path.exists(os.path.join(d, 'indice.json')):
             self._store_values(path)
         with open(os.path.join(d, 'indice.json'), encoding='utf-8') as fh:
@@ -1220,7 +1227,7 @@ class Workspace:
             prof = tempfile.mkdtemp(prefix='mdc_lo_')
             try:
                 sub = os.path.join(outdir, code)
-                os.makedirs(sub, exist_ok=True)
+                os.makedirs(xlsx_io.ruta_larga(sub), exist_ok=True)
                 out = os.path.join(sub, os.path.basename(path))
                 if not soffice:                           # sin LibreOffice: Excel por COM (Windows)
                     if getattr(local, 'xl', None) is None:
@@ -1240,10 +1247,15 @@ class Workspace:
                     entrada = path                        # copia compatible: 'Hoja'!#REF! -> #REF! (como Excel)
                     os.makedirs(os.path.join(prof, 'entrada'), exist_ok=True)
                     comp = os.path.join(prof, 'entrada', os.path.basename(path))
-                    if xlsx_io.compat_libreoffice(path, comp):
+                    if xlsx_io.compat_libreoffice(xlsx_io.ruta_larga(path), comp):
                         entrada = comp
+                    elif len(os.path.abspath(path)) > 200:      # LibreOffice tampoco quiere rutas muy largas
+                        shutil.copyfile(xlsx_io.ruta_larga(path), comp)
+                        entrada = comp
+                    lo_out = os.path.join(prof, 'salida')
+                    os.makedirs(lo_out, exist_ok=True)
                     proc = subprocess.Popen([soffice, f'-env:UserInstallation={prof_url}', '--headless', '--norestore',
-                                             '--convert-to', 'xlsx', '--outdir', sub, entrada],
+                                             '--convert-to', 'xlsx', '--outdir', lo_out, entrada],
                                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                             **({'start_new_session': True} if os.name != 'nt' else {}))
                     job.procs.append(proc)
@@ -1256,8 +1268,10 @@ class Workspace:
                         job.procs.remove(proc)
                     if job.cancelar:
                         raise RuntimeError('cancelado')
-                    if proc.returncode != 0 or not os.path.exists(out):
+                    hecho = os.path.join(lo_out, os.path.splitext(os.path.basename(entrada))[0] + '.xlsx')
+                    if proc.returncode != 0 or not os.path.exists(hecho):
                         raise RuntimeError((err or b'').decode('utf-8', 'replace')[-300:] or f'código {proc.returncode}')
+                    shutil.move(hecho, xlsx_io.ruta_larga(out))
                 it['estado'] = 'leyendo'
                 self._store_values(out)
                 done[code] = out
