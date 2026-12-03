@@ -826,21 +826,21 @@ class Workspace:
         """changes: lista de {addr, code, content}. Devuelve la entrada del registro."""
         with self.lock:
             cells = []
-            present = set(self.meta.get(sheet, {}).get('present', []))
             for ch in changes:
                 code, addr = ch['code'], ch['addr'].upper()
-                if code not in present:
+                hoja = ch.get('sheet') or sheet                # cortar/pegar entre hojas: una sola entrada
+                if code not in self.meta.get(hoja, {}).get('present', []):
                     continue
                 if not re.fullmatch(r'[A-Z]{1,3}\d+', addr):
                     raise ValueError(f'Celda inválida: {addr}')
-                cur = self.overlay.get((code, sheet, addr))
-                before = cur[0] if cur else self.original_content(code, sheet, addr)
+                cur = self.overlay.get((code, hoja, addr))
+                before = cur[0] if cur else self.original_content(code, hoja, addr)
                 if isinstance(before, dict):
                     raise ValueError(f'{addr} es parte de una fórmula matricial; edítela en Excel.')
                 after = ch['content']
                 if canon(before) == canon(after) and is_formula(before) == is_formula(after):
                     continue
-                cells.append({'code': code, 'sheet': sheet, 'addr': addr, 'before': before, 'after': after})
+                cells.append({'code': code, 'sheet': hoja, 'addr': addr, 'before': before, 'after': after})
             if not cells:
                 return None
             entry = {'id': uuid.uuid4().hex[:8], 'ts': now_iso(), 'label': label, 'cells': cells}
@@ -848,6 +848,10 @@ class Workspace:
             self._save_json('journal.json', self.journal)
             self._rebuild_overlay()
             return entry
+
+    def contenido_actual(self, code, sheet, addr):
+        cur = self.overlay.get((code, sheet, addr.upper()))
+        return cur[0] if cur else self.original_content(code, sheet, addr.upper())
 
     def revert(self, entry_id):
         with self.lock:

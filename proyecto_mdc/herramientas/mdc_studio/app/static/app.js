@@ -324,6 +324,7 @@ function renderGrid() {
       } else if (d === undefined) cls += ' dim';
       const insel = v >= ra && v <= rb && c >= ca && c <= cb;
       if (insel) cls += ' insel';
+      if (S.clip && S.clip.sheet === S.sheet && r >= S.clip.filas[0] && r <= S.clip.filas[1] && c >= S.clip.cols[0] && c <= S.clip.cols[1]) cls += S.clip.cortar ? ' clipx' : ' clipc';
       if (v === S.sel.vr && c === S.sel.c) cls += ' cur';
       const a = colName(c) + r, sty = estiloCelda(a, insel && !(v === S.sel.vr && c === S.sel.c && ra === rb && ca === cb));
       if (S.fmt.comentarios[a]) cls += ' cm';
@@ -532,34 +533,47 @@ $('#grid').addEventListener('keydown', ev => {
     for (let v = ra; v <= rb; v++) for (let c = ca; c <= cb; c++) cambios.push({ addr: addrOf(v, c), texto: '', ambito: [...S.scope] });
     return commit(cambios, `Vaciar ${addrOf(ra, ca)}${n > 1 ? ':' + addrOf(rb, cb) : ''}`);
   }
+  if (ctrl && ev.altKey && (k === 'v' || k === 'V')) { ev.preventDefault(); return dialogoPegadoEspecial(); }
+  if (ctrl && sh && (k === 'v' || k === 'V')) { S.pegarEspecial = true; return; }   // el evento «paste» abre el diálogo
+  if (ctrl && (k === 'x' || k === 'X')) { ev.preventDefault(); return copySel(true); }
   if (ctrl && (k === 'c' || k === 'C')) { ev.preventDefault(); return copySel(); }
+  if (k === 'Escape' && S.clip) { S.clip = null; renderGrid(); return; }
   if (ctrl && (k === 'z' || k === 'Z')) { ev.preventDefault(); return deshacerUltimo(); }
   if (ctrl && k === '`') { ev.preventDefault(); $('#optFormulas').click(); return; }
   if (!ctrl && !ev.altKey && k.length === 1) { const f = $('#fx'); f.value = ''; f.focus(); }
 });
-/* Copiar y pegar como en Excel:
+/* Copiar, cortar y pegar como en Excel:
    - Ctrl+C copia el rango (contenido del MdC que se ve); pegado dentro de la app, las fórmulas ajustan sus
      referencias relativas a la celda destino (como Excel).
+   - Ctrl+X corta: al pegar, el contenido se mueve (fórmulas sin ajustar, como Excel) y el origen queda vacío.
+     OJO: en este modelo las hojas se leen por posición (LS ← Dimensionamiento); las fórmulas que leían el origen
+     NO se redirigen al destino (se avisa antes de mover si hay alguna).
    - Pegar desde Excel u otra app: valores en formato español (1.234,56 · 25% · S/ 1.234) y celdas entre comillas.
    - Si se seleccionó un rango mayor, el bloque copiado se repite para llenarlo (1 celda → todo el rango).
+   - Pegado especial (Ctrl+Alt+V o clic derecho): solo valores, transponer, saltar blancos y operaciones
+     (sumar, restar, multiplicar, dividir) sobre lo que ya hay en el destino.
    - Ctrl+Z deshace la última edición hecha en esta sesión. */
 S.clip = null; S.deshacer = [];
-function copySel() {
+function copySel(cortar = false) {
   const [ra, rb, ca, cb] = selRange(); const lines = [], celdas = [];
+  const ia = idxOf(S.active);
   for (let v = ra; v <= rb; v++) {
     const row = [], rowC = [];
     for (let c = ca; c <= cb; c++) {
       const d = cellData(S.rowMap[v], c);
       const t = d && d.content != null ? String(d.content) : '';
+      const val = d && d.vals ? d.vals[ia] : null;
       row.push(/[\t\n"]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t);
-      rowC.push({ texto: t, origen: colName(c) + S.rowMap[v] });
+      rowC.push({ texto: t, valor: val ?? (t.startsWith('=') ? null : (d ? d.content : null)), origen: colName(c) + S.rowMap[v] });
     }
     lines.push(row.join('\t')); celdas.push(rowC);
   }
   const text = lines.join('\n');
-  S.clip = { text, celdas, sheet: S.sheet, rango: `${addrOf(ra, ca)}:${addrOf(rb, cb)}` };
+  S.clip = { text, celdas, sheet: S.sheet, code: S.active, cortar, filas: [S.rowMap[ra], S.rowMap[rb]], cols: [ca, cb],
+    rango: `${addrOf(ra, ca)}:${addrOf(rb, cb)}` };
   const n = (rb - ra + 1) * (cb - ca + 1);
-  const fin = () => toast(`Copiadas ${n} celdas de ${AL(S.active)} (${S.clip.rango}). Ctrl+V para pegar.`);
+  const fin = () => toast(`${cortar ? 'Cortadas' : 'Copiadas'} ${n} celdas de ${AL(S.active)} (${S.clip.rango}). Ctrl+V para pegar${cortar ? ' (se moverán)' : ''}.`);
+  renderGrid();
   try { navigator.clipboard.writeText(text).then(fin, fin); } catch (e) { fin(); }
 }
 function leerTSV(text) {
@@ -587,27 +601,141 @@ function limpiarPegado(t) {
   if (m && /\d/.test(m[1]) && x !== m[1]) return (/^\(.*\)$/.test(x) ? '-' : '') + m[1].trim();
   return t;
 }
+function numPegado(t) {
+  // número de un texto pegado (para operaciones): «1.234,56», «5%», «1,05»
+  if (typeof t === 'number') return t;
+  let x = limpiarPegado(String(t ?? '')).replace(/\s/g, ''); const pct = x.endsWith('%'); if (pct) x = x.slice(0, -1);
+  if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(x)) x = x.replace(/\./g, '').replace(',', '.');
+  else if (/^-?\d+,\d+$/.test(x)) x = x.replace(',', '.');
+  else if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(x)) x = x.replace(/,/g, '');
+  const n = Number(x); return x !== '' && isFinite(n) ? (pct ? n / 100 : n) : null;
+}
+function bloqueDe(text) {
+  const interno = !!(S.clip && S.clip.text === text.replace(/\r\n?/g, '\n').replace(/\n$/, ''));
+  return { interno, bloque: interno ? S.clip.celdas : leerTSV(text).map(r => r.map(t => ({ texto: limpiarPegado(t), valor: limpiarPegado(t) }))) };
+}
+async function pegar(text, op = {}) {
+  // op: { valores, transponer, saltarBlancos, operacion: 'sumar'|'restar'|'multiplicar'|'dividir' }
+  let { interno, bloque } = bloqueDe(text);
+  const cortar = interno && S.clip.cortar;
+  if (op.transponer) bloque = bloque[0].map((_, j) => bloque.map(r => r[j]));
+  const h = bloque.length, w = Math.max(...bloque.map(r => r.length));
+  const [ra, rb, ca, cb] = selRange();
+  const selH = rb - ra + 1, selW = cb - ca + 1;
+  // como Excel: si la selección es múltiplo del bloque, se repite; si no, se pega una vez desde la celda activa
+  const repH = !cortar && selH > 1 && selH % h === 0 ? selH / h : 1, repW = !cortar && selW > 1 && selW % w === 0 ? selW / w : 1;
+  const r0 = S.rowMap[ra], cambios = [], destino = new Set();
+  for (let ti = 0; ti < repH; ti++) for (let tj = 0; tj < repW; tj++)
+    bloque.forEach((row, i) => row.forEach((cel, j) => {
+      if (!cel) return;
+      const addr = colName(ca + tj * w + j) + (r0 + ti * h + i);
+      const vacio = cel.texto === '' || cel.texto == null;
+      if (op.saltarBlancos && vacio) return;
+      const ch = { addr, ambito: [...S.scope], hoja: S.sheet };
+      if (op.operacion) {
+        const x = numPegado(cel.valor ?? cel.texto);
+        if (x == null) return;                                         // texto o vacío: no opera (como Excel)
+        Object.assign(ch, { operacion: op.operacion, operando: x });
+      } else if (op.valores) {
+        if (interno) ch.contenido = cel.valor ?? null; else ch.texto = cel.texto;
+      } else {
+        ch.texto = cel.texto;
+        if (!cortar && cel.origen && String(cel.texto).startsWith('=')) ch.origen = cel.origen;   // ajustar referencias
+      }
+      destino.add(S.sheet + '!' + addr);
+      cambios.push(ch);
+    }));
+  if (!cambios.length) return toast('Nada que pegar con esas opciones.');
+  if (cortar) {                                    // mover: vaciar el origen (lo que no quedó bajo el destino)
+    const [f0, f1] = S.clip.filas, [c0, c1] = S.clip.cols;
+    const orig = [];
+    for (let r = f0; r <= f1; r++) for (let c = c0; c <= c1; c++) {
+      const a = colName(c) + r;
+      if (!destino.has(S.clip.sheet + '!' + a)) orig.push(a);
+    }
+    try {
+      const dep = await api('/api/dependencias', { method: 'POST', body: JSON.stringify({ code: S.clip.code, sheet: S.clip.sheet, celdas: orig.slice(0, 200) }) });
+      if (dep.total && !confirm(`Hay ${dep.total} fórmula(s) que leen las celdas que se mueven (p. ej. ${dep.por_hoja.slice(0, 3).map(x => x[0]).join(', ')}).\n\nEn este modelo las hojas se leen por posición: esas fórmulas seguirán leyendo ${S.clip.sheet}!${S.clip.rango}, que quedará vacío (no se redirigen como en Excel).\n\n¿Mover igual?`)) return;
+    } catch (e) { /* sin grafo: se mueve igual */ }
+    for (const a of orig) cambios.push({ addr: a, texto: '', ambito: [...S.scope], hoja: S.clip.sheet });
+  }
+  if (cambios.length > 500 && !confirm(`¿Pegar ${cambios.length} celdas en ${ALS(S.scope)}?`)) return;
+  const tipo = op.operacion ? `${op.operacion} ` : op.valores ? 'valores ' : '';
+  await commit(cambios, `${cortar ? 'Mover' : 'Pegar ' + tipo}${h}×${w}${repH * repW > 1 ? ` ×${repH * repW}` : ''}${op.transponer ? ' transpuesto' : ''} → ${colName(ca)}${r0}${interno ? ` (desde ${S.clip.sheet === S.sheet ? '' : S.clip.sheet + '!'}${S.clip.rango})` : ''}`);
+  if (cortar) { S.clip = null; renderGrid(); }
+}
 document.addEventListener('paste', ev => {
   if (S.view !== 'hoja' || document.activeElement !== $('#grid')) return;
   const text = (ev.clipboardData || window.clipboardData).getData('text');
   if (!text) return;
   ev.preventDefault();
-  const interno = S.clip && S.clip.text === text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
-  const bloque = interno ? S.clip.celdas : leerTSV(text).map(r => r.map(t => ({ texto: limpiarPegado(t) })));
-  const h = bloque.length, w = Math.max(...bloque.map(r => r.length));
-  const [ra, rb, ca, cb] = selRange();
-  const selH = rb - ra + 1, selW = cb - ca + 1;
-  // como Excel: si la selección es múltiplo del bloque, se repite; si no, se pega una vez desde la celda activa
-  const repH = selH > 1 && selH % h === 0 ? selH / h : 1, repW = selW > 1 && selW % w === 0 ? selW / w : 1;
-  const r0 = S.rowMap[ra], cambios = [];
-  for (let ti = 0; ti < repH; ti++) for (let tj = 0; tj < repW; tj++)
-    bloque.forEach((row, i) => row.forEach((cel, j) => {
-      const ch = { addr: colName(ca + tj * w + j) + (r0 + ti * h + i), texto: cel.texto, ambito: [...S.scope] };
-      if (cel.origen && String(cel.texto).startsWith('=')) ch.origen = cel.origen;   // ajustar referencias
-      cambios.push(ch);
-    }));
-  if (cambios.length > 500 && !confirm(`¿Pegar ${cambios.length} celdas en ${ALS(S.scope)}?`)) return;
-  commit(cambios, `Pegar ${h}×${w}${repH * repW > 1 ? ` ×${repH * repW}` : ''} en ${colName(ca)}${r0}${interno ? ` (desde ${S.clip.rango})` : ''}`);
+  if (S.pegarEspecial) { S.pegarEspecial = false; return dialogoPegadoEspecial(text); }
+  pegar(text);
+});
+async function textoPortapapeles() {
+  try { const t = await navigator.clipboard.readText(); if (t) return t; } catch (e) { }
+  return S.clip ? S.clip.text : '';
+}
+async function dialogoPegadoEspecial(text) {
+  text = text ?? await textoPortapapeles();
+  if (!text) return toast('El portapapeles está vacío (copie algo con Ctrl+C).', true);
+  const { interno, bloque } = bloqueDe(text);
+  const box = $('#pegarBox');
+  box.innerHTML = `<h2>Pegado especial <span class="sub">${bloque.length}×${Math.max(...bloque.map(r => r.length))} ${interno ? `desde ${S.clip.sheet}!${S.clip.rango}` : 'desde otra app'} → ${colName(selRange()[2])}${S.rowMap[selRange()[0]]} en ${ALS(S.scope)}</span></h2>
+    <div class="pe-grid">
+      <fieldset><legend>Pegar</legend>
+        <label><input type="radio" name="peQue" value="todo" checked> Todo (fórmulas, ajustadas a la celda destino)</label>
+        <label><input type="radio" name="peQue" value="valores"> Solo valores${interno ? ` (los que muestra ${AL(S.clip.code)})` : ''}</label>
+      </fieldset>
+      <fieldset><legend>Operación con lo que ya hay en el destino</legend>
+        <label><input type="radio" name="peOp" value="" checked> Ninguna</label>
+        <label><input type="radio" name="peOp" value="sumar"> Sumar</label>
+        <label><input type="radio" name="peOp" value="restar"> Restar</label>
+        <label><input type="radio" name="peOp" value="multiplicar"> Multiplicar <span class="hint">(p. ej. copiar 1,05 y multiplicar sueldos)</span></label>
+        <label><input type="radio" name="peOp" value="dividir"> Dividir</label>
+      </fieldset>
+    </div>
+    <label class="tog"><input type="checkbox" id="peBlancos"> Saltar celdas en blanco (no pisa el destino)</label>
+    <label class="tog"><input type="checkbox" id="peTransp"> Transponer (filas ↔ columnas)</label>
+    <p class="hint">Con operación: en un número se aplica directo; en una fórmula queda =(fórmula)×valor; el texto no cambia; una celda vacía cuenta como 0.</p>
+    <div class="acc"><button class="primary" id="peOk">Pegar</button><button id="peNo">Cancelar</button></div>`;
+  $('#pegarModal').hidden = false;
+  const cerrar = () => { $('#pegarModal').hidden = true; $('#grid').focus(); };
+  $('#peNo').onclick = cerrar;
+  $('#pegarModal').onclick = e => { if (e.target.id === 'pegarModal') cerrar(); };
+  $('#peOk').onclick = () => {
+    const op = { valores: box.querySelector('[name=peQue]:checked').value === 'valores', operacion: box.querySelector('[name=peOp]:checked').value || null,
+      saltarBlancos: $('#peBlancos').checked, transponer: $('#peTransp').checked };
+    cerrar(); pegar(text, op);
+  };
+  $('#peOk').focus();
+}
+/* menú con clic derecho en la grilla */
+function menuGrilla(ev) {
+  if (S.view !== 'hoja') return;
+  ev.preventDefault();
+  const m = $('#ctxMenu');
+  m.innerHTML = `<button data-a="cortar">✂ Cortar <kbd>Ctrl+X</kbd></button><button data-a="copiar">⧉ Copiar <kbd>Ctrl+C</kbd></button>
+    <button data-a="pegar">📋 Pegar <kbd>Ctrl+V</kbd></button><button data-a="especial">📋 Pegado especial… <kbd>Ctrl+Alt+V</kbd></button>
+    <hr><button data-a="vaciar">Vaciar <kbd>Supr</kbd></button><button data-a="deshacer">↶ Deshacer <kbd>Ctrl+Z</kbd></button>`;
+  m.style.left = Math.min(ev.clientX, innerWidth - 240) + 'px'; m.style.top = Math.min(ev.clientY, innerHeight - 230) + 'px';
+  m.hidden = false;
+  m.onclick = async e => {
+    const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
+    m.hidden = true; $('#grid').focus();
+    if (a === 'cortar') copySel(true); else if (a === 'copiar') copySel();
+    else if (a === 'pegar') { const t = await textoPortapapeles(); if (t) pegar(t); else toast('El portapapeles está vacío.', true); }
+    else if (a === 'especial') dialogoPegadoEspecial();
+    else if (a === 'vaciar') $('#grid').dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+    else if (a === 'deshacer') deshacerUltimo();
+  };
+}
+document.addEventListener('click', e => { if (!e.target.closest('#ctxMenu')) $('#ctxMenu').hidden = true; });
+$('#grid').addEventListener('contextmenu', ev => {
+  // clic derecho fuera de la selección: selecciona esa celda primero
+  const t = ev.target.closest('[data-r]');
+  if (t) { const [ra, rb, ca, cb] = selRange(), v = +t.dataset.r, c = +t.dataset.c; if (v < ra || v > rb || c < ca || c > cb) selectCell(v, c, false); }
+  menuGrilla(ev);
 });
 async function deshacerUltimo() {
   const e = S.deshacer.pop();

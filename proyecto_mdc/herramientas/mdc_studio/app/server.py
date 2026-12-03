@@ -364,6 +364,28 @@ def celda(sheet: str, addr: str, activo: str):
     return need_ready().cell_detail(sheet, addr.upper(), activo)
 
 
+_SIN_CAMBIO = object()
+
+
+def _operar(actual, op, x):
+    """Pegado especial · operación: número → número; fórmula → =(fórmula)·x; vacío cuenta como 0; texto no cambia."""
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or op not in ('sumar', 'restar', 'multiplicar', 'dividir'):
+        return _SIN_CAMBIO
+    if op == 'dividir' and x == 0:
+        raise HTTPException(400, 'No se puede dividir por 0.')
+    sim = {'sumar': '+', 'restar': '-', 'multiplicar': '*', 'dividir': '/'}[op]
+    if isinstance(actual, dict):
+        return _SIN_CAMBIO
+    if isinstance(actual, str) and actual.startswith('='):
+        return f'=({actual[1:]}){sim}{x!r}'
+    if actual is None:
+        actual = 0
+    if not isinstance(actual, (int, float)) or isinstance(actual, bool):
+        return _SIN_CAMBIO
+    r = {'sumar': actual + x, 'restar': actual - x, 'multiplicar': actual * x, 'dividir': actual / x}[op]
+    return int(r) if isinstance(r, float) and r.is_integer() and isinstance(actual, int) and isinstance(x, int) else r
+
+
 @app.post('/api/editar')
 async def editar(req: Request):
     """Body: {sheet, label?, cambios:[{addr, texto, ambito:[codes]}]} o {sheet, cambios:[{addr, code, texto}]}"""
@@ -380,8 +402,14 @@ async def editar(req: Request):
             except Exception:                                       # noqa: BLE001 (se pega tal cual)
                 pass
         codes = ch.get('ambito') or ([ch['code']] if ch.get('code') else [])
+        hoja = ch.get('hoja') or sheet
         for code in codes:
-            changes.append({'code': code, 'addr': ch['addr'], 'content': content})
+            c = content
+            if ch.get('operacion'):                       # pegado especial con operación (como Excel)
+                c = _operar(w.contenido_actual(code, hoja, ch['addr']), ch['operacion'], ch.get('operando'))
+                if c is _SIN_CAMBIO:
+                    continue
+            changes.append({'code': code, 'addr': ch['addr'], 'content': c, 'sheet': hoja})
     try:
         entry = w.edit(sheet, changes, label=body.get('label', ''))
     except ValueError as e:

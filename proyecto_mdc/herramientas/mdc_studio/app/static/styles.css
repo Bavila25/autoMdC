@@ -426,3 +426,17 @@ td.neg{color:var(--err);font-weight:700}
 #grid[hidden]{display:none}
 #p2layer .c.man{box-shadow:inset 0 0 0 2px #7c3aed}
 #p2body:focus{outline:none}
+/* copiar / cortar / pegado especial */
+.c.clipc{outline:2px dashed #16a34a;outline-offset:-2px}
+.c.clipx{outline:2px dashed #dc2626;outline-offset:-2px;opacity:.75}
+.ctxmenu{position:fixed;z-index:60;background:#fff;border:1px solid var(--line2);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.15);padding:4px;min-width:230px;display:flex;flex-direction:column}
+.ctxmenu[hidden]{display:none}
+.ctxmenu button{all:unset;display:flex;justify-content:space-between;gap:16px;padding:6px 10px;border-radius:5px;cursor:pointer;font-size:13px}
+.ctxmenu button:hover{background:var(--acc2)}
+.ctxmenu kbd{color:var(--mut);font:11px ui-monospace,monospace}
+.ctxmenu hr{border:0;border-top:1px solid var(--line);margin:3px 0}
+.pe-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}
+.pe-grid fieldset{border:1px solid var(--line);border-radius:8px;padding:6px 10px;display:flex;flex-direction:column;gap:4px}
+.pe-grid legend{font-weight:600;font-size:12px;color:var(--mut)}
+.pe-grid label{font-size:13px;display:flex;gap:6px;align-items:center}
+@media (max-width:640px){.pe-grid{grid-template-columns:1fr}}
