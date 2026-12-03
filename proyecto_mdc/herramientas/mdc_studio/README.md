@@ -87,6 +87,9 @@ Se abre el navegador en http://127.0.0.1:8765. La primera vez lee todas las hoja
     instancias y cada libro se calcula una sola vez (antes calculaba al abrir y otra vez con CalculateFull). Si se
     edita algo más mientras un recálculo con LibreOffice va por menos de la mitad, se cancela y se recalcula todo junto.
   - Ctrl+` muestra las fórmulas.
+  - Ancho de columnas como en Excel, en la grilla y en el panel derecho (Anexo, otro MdC, Dimensionado): arrastrar el
+    borde derecho de la letra de la columna; doble clic en ese borde la ajusta al contenido visible; doble clic en la
+    esquina superior izquierda vuelve a los anchos del archivo. Se recuerda por hoja en este navegador; no cambia el xlsx.
 
 **Inspector (derecha)**
 - Muestra la celda en cada MdC, agrupada por variante. Por ejemplo: «IND_1, IND, B23 = 0,2 · BLQ, B12 = 0».

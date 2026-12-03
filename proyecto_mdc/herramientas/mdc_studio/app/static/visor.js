@@ -120,6 +120,7 @@ async function p2Hoja(sheet) {
     const px = w === undefined ? 84 : (w === 0 ? 0 : Math.max(18, Math.round(w * 7 + 5)));
     P2.colW.push(px); P2.colX.push(P2.colX[c - 1] + px);
   }
+  Anchos.aplicar('p2:' + p2Clave() + ':' + sheet, P2.colW, P2.colX);
   $('#p2spacer').style.width = P2.colX[n] + 'px';
   $('#p2spacer').style.height = (P2.maxR + 3) * P2R + 'px';
   const seguir = P2.sync && P2.tipo === 'code' && sheet === S.sheet && !S.diffOnly;
@@ -301,3 +302,12 @@ const _openSheetIzq = openSheet;
 openSheet = async function (...a) { await _openSheetIzq(...a); p2Seguir(); };   // eslint-disable-line no-global-assign
 const _setActiveIzq = setActive;
 setActive = function (code) { _setActiveIzq(code); if (P2.on) p2Head(); };       // eslint-disable-line no-global-assign
+
+redimensionable($('#p2colhdr'), {
+  grid: () => P2.on && P2.colW ? { colW: P2.colW, colX: P2.colX, clave: 'p2:' + p2Clave() + ':' + P2.sheet } : null,
+  scroll: () => $('#p2body').scrollLeft,
+  textos: c => { const re = new RegExp('^' + colName(c) + '\\d+$'); return [...document.querySelectorAll('#p2layer .c[data-a]')].filter(e => re.test(e.dataset.a)).map(e => e.textContent); },
+  redibujar: () => { $('#p2spacer').style.width = P2.colX[P2.colX.length - 1] + 'px'; p2Render(); },
+  reiniciar: () => p2Hoja(P2.sheet),
+  esquina: $('#p2corner'),
+});

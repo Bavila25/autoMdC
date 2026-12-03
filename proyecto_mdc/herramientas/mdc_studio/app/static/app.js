@@ -257,6 +257,7 @@ async function openSheet(name, keepPos = false) {
     const px = w === undefined ? 80 : (w === 0 ? 0 : Math.max(18, Math.round(w * 7 + 5)));
     S.colW.push(px); S.colX.push(S.colX[c - 1] + px);
   }
+  Anchos.aplicar('mdc:' + name, S.colW, S.colX);
   buildRowMap();
   const same = keepPos && prev.sheet === name;
   if (!same) { S.sel = { vr: 0, c: 1 }; S.anchor = null; }
@@ -291,6 +292,69 @@ $('#optDiff').onchange = e => {
   renderGrid(); selectCell(vr, S.sel.c, true);
 };
 $('#optFormulas').onchange = e => { S.formulas = e.target.checked; renderGrid(); };
+
+/* Ancho de columnas como en Excel: arrastrar el borde derecho del encabezado; doble clic = autoajustar al
+   contenido visible; doble clic en la esquina = volver a los anchos del archivo. Se recuerda por hoja en este
+   navegador (no cambia el xlsx). */
+const Anchos = {
+  leer(k) { try { return JSON.parse(localStorage.getItem('anchos:' + k) || '{}'); } catch (e) { return {}; } },
+  guardar(k, o) { try { if (Object.keys(o).length) localStorage.setItem('anchos:' + k, JSON.stringify(o)); else localStorage.removeItem('anchos:' + k); } catch (e) { } },
+  aplicar(k, colW, colX) {
+    for (const [c, w] of Object.entries(Anchos.leer(k))) if (+c > 0 && +c < colW.length) colW[+c] = w;
+    for (let c = 1; c < colW.length; c++) colX[c] = colX[c - 1] + colW[c];
+  },
+};
+let _medidor;
+function anchoTexto(t) {
+  _medidor = _medidor || document.createElement('canvas').getContext('2d');
+  _medidor.font = '12px "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif';
+  return _medidor.measureText(t).width;
+}
+/* hdr: elemento del encabezado de columnas; o: {grid(): {colW, colX, clave}, scroll(): scrollLeft, textos(c): [..],
+   redibujar(), esquina: elemento} */
+function redimensionable(hdr, o) {
+  const BORDE = 5;
+  const colEn = ev => {
+    const g = o.grid(); if (!g) return 0;
+    const x = ev.clientX - hdr.getBoundingClientRect().left + o.scroll();
+    for (let c = 1; c < g.colX.length; c++) {
+      if (g.colW[c] && Math.abs(g.colX[c] - x) <= BORDE) return c;
+      if (g.colX[c] > x + BORDE) break;
+    }
+    return 0;
+  };
+  const fijar = (g, c, w) => {
+    g.colW[c] = Math.round(Math.max(14, Math.min(900, w)));
+    for (let k = c; k < g.colW.length; k++) g.colX[k] = g.colX[k - 1] + g.colW[k];
+  };
+  const guardar = (g, c) => { const m = Anchos.leer(g.clave); m[c] = g.colW[c]; Anchos.guardar(g.clave, m); };
+  hdr.addEventListener('mousemove', ev => { if (!hdr._drag) hdr.style.cursor = colEn(ev) ? 'col-resize' : ''; });
+  hdr.addEventListener('mousedown', ev => {
+    const c = colEn(ev); if (!c || ev.button !== 0) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const ahora = Date.now();                          // doble clic a mano: el encabezado se redibuja entre clics
+    if (hdr._ult && hdr._ult.c === c && ahora - hdr._ult.t < 450) { hdr._ult = null; return autoajustar(c); }
+    hdr._ult = { c, t: ahora };
+    const g = o.grid(), x0 = ev.clientX, w0 = g.colW[c];
+    let raf = 0;
+    hdr._drag = true; document.body.classList.add('redim');
+    const mover = e => { fijar(g, c, w0 + e.clientX - x0); if (!raf) raf = requestAnimationFrame(() => { raf = 0; o.redibujar(); }); };
+    const soltar = () => {
+      document.removeEventListener('mousemove', mover); document.removeEventListener('mouseup', soltar);
+      hdr._drag = false; document.body.classList.remove('redim');
+      guardar(g, c); o.redibujar();
+    };
+    document.addEventListener('mousemove', mover); document.addEventListener('mouseup', soltar);
+  });
+  const autoajustar = c => {
+    const g = o.grid(), ts = o.textos(c);
+    fijar(g, c, Math.max(40, ...ts.map(t => anchoTexto(String(t)) + 14))); guardar(g, c); o.redibujar();
+  };
+  if (o.esquina) {
+    o.esquina.title = 'Doble clic: volver a los anchos de columna del archivo';
+    o.esquina.addEventListener('dblclick', () => { const g = o.grid(); if (!g) return; Anchos.guardar(g.clave, {}); o.reiniciar(); });
+  }
+}
 
 function colAt(x) { // binary search
   let lo = 1, hi = S.colX.length - 1;
@@ -1079,3 +1143,12 @@ async function mostrarImpacto() {
   try { const a = await api('/api/auto-recalc'); cb.checked = a.activo; cb.disabled = !a.libreoffice; if (!a.libreoffice) cb.parentElement.title = 'Requiere LibreOffice instalado'; } catch (e) { }
   cb.onchange = async () => { try { const a = await api('/api/auto-recalc', { method: 'POST', body: JSON.stringify({ activo: cb.checked }) }); cb.checked = a.activo; toast(a.activo ? 'Recálculo al editar activado' : 'Recálculo al editar desactivado: use «Actualizar todo» o «Recalcular»'); } catch (e) { toast(e.message, true); } };
 })();
+
+redimensionable($('#colhdr'), {
+  grid: () => S.colW && S.info ? { colW: S.colW, colX: S.colX, clave: 'mdc:' + S.sheet } : null,
+  scroll: () => $('#body').scrollLeft,
+  textos: c => [...document.querySelectorAll(`#layer .c[data-c="${c}"]`)].map(e => e.textContent),
+  redibujar: () => { $('#spacer').style.width = S.colX[S.colX.length - 1] + 'px'; renderGrid(); },
+  reiniciar: () => openSheet(S.sheet, true),
+  esquina: $('#corner'),
+});
