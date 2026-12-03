@@ -57,6 +57,7 @@ class AutoRecalc:
         if w.index_job.running or w.recalc_job.running or (LIB is not None and LIB.job['running']):
             self.programar(8)
             return
+        w.clasificar_inertes()                            # comentarios, etiquetas…: no piden recálculo
         pend = w.codigos_pendientes()
         if not pend:
             return
@@ -66,6 +67,24 @@ class AutoRecalc:
             w.recalc_job.error = str(e)
             return
         anexo_auto(w, pend)
+
+
+def _precargar_grafos(w):
+    """Tras indexar, carga en memoria los grafos de dependencias (así marcar «lo ligado» al editar no congela)."""
+    import time
+    while w is WS and not w.ready:
+        time.sleep(2)
+    for code in list(w.codes):
+        if w is not WS:
+            return
+        try:
+            w.grafo().grafo(code)
+        except Exception:                                  # noqa: BLE001 (informativo)
+            pass
+    try:
+        w.clasificar_inertes()                             # ediciones ya registradas que no piden recálculo
+    except Exception:                                      # noqa: BLE001
+        pass
 
 
 def anexo_auto(w, codes):
@@ -92,7 +111,8 @@ def abrir_workspace(pid):
         if WS is not None and (WS.index_job.running or WS.recalc_job.running or (LIB is not None and LIB.job['running'])):
             raise ValueError('El proyecto actual está leyendo, recalculando o corriendo una tarea: espere a que termine.')
         w = Workspace(str(carpeta))
-        WS, SIM, LIB, VIS, DEP = w, Simulador(w), Libro(w), Visor(w), Grafo(w)
+        WS, SIM, LIB, VIS, DEP = w, Simulador(w), Libro(w), Visor(w), w.grafo()
+        threading.Thread(target=_precargar_grafos, args=(w,), daemon=True).start()
         CATALOGO.seleccionar(pid)
         w.start_index()
         return w
@@ -353,6 +373,12 @@ async def editar(req: Request):
     changes = []
     for ch in body.get('cambios', []):
         content = ch['contenido'] if 'contenido' in ch else parse_input(ch.get('texto'))
+        if ch.get('origen') and isinstance(content, str) and content.startswith('=') and ch['origen'].upper() != ch['addr'].upper():
+            from openpyxl.formula.translate import Translator      # pegar: referencias relativas como en Excel
+            try:
+                content = Translator(content, origin=ch['origen'].upper()).translate_formula(ch['addr'].upper())
+            except Exception:                                       # noqa: BLE001 (se pega tal cual)
+                pass
         codes = ch.get('ambito') or ([ch['code']] if ch.get('code') else [])
         for code in codes:
             changes.append({'code': code, 'addr': ch['addr'], 'content': content})

@@ -61,7 +61,14 @@ Se abre el navegador en http://127.0.0.1:8765. La primera vez lee todas las hoja
 - *Solo filas con diferencias* filtra la hoja. ◀ ▶ (o F8 / Shift+F8) saltan de una diferencia a la siguiente.
 - Teclado como en Excel:
   - Flechas, Enter, Tab, F2 y Supr.
-  - Ctrl+C / Ctrl+V: pega bloques copiados desde Excel en todos los MdC del ámbito.
+  - Ctrl+C / Ctrl+V como en Excel, en todos los MdC del ámbito «Editar en»:
+    - copiado dentro de la app, las fórmulas ajustan sus referencias relativas a la celda destino;
+    - desde Excel u otra app, entiende el formato español (`1.234,56`, `25%`, `S/ 2.500`, `(1.000)` = −1.000) y celdas con saltos;
+    - si se selecciona un rango mayor, el bloque se repite para llenarlo (una celda copiada → todo el rango).
+  - Ctrl+Z deshace la última edición de la sesión (hasta 100); el Registro guarda todas.
+  - Editar algo de lo que no depende ninguna fórmula ni nombre definido (comentarios, etiquetas, notas) no dispara
+    el recálculo: queda al día al instante. Lo que sí afecta al cálculo se recalcula en segundo plano (~2 min por MdC
+    con LibreOffice); se puede seguir editando y los cambios seguidos se agrupan en un solo recálculo.
   - Ctrl+` muestra las fórmulas.
 
 **Inspector (derecha)**

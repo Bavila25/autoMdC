@@ -450,6 +450,7 @@ async function commit(cambios, label = '') {
   try {
     const r = await api('/api/editar', { method: 'POST', body: JSON.stringify({ sheet: S.sheet, label, cambios }) });
     if (!r.entrada) { toast('Sin cambios (el contenido ya era ese).'); return; }
+    S.deshacer.push(r.entrada); if (S.deshacer.length > 100) S.deshacer.shift();
     const n = r.entrada.cells.length;
     toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${ALS(new Set(r.entrada.cells.map(c => c.code)))}`);
     await afterEdit();
@@ -532,32 +533,91 @@ $('#grid').addEventListener('keydown', ev => {
     return commit(cambios, `Vaciar ${addrOf(ra, ca)}${n > 1 ? ':' + addrOf(rb, cb) : ''}`);
   }
   if (ctrl && (k === 'c' || k === 'C')) { ev.preventDefault(); return copySel(); }
+  if (ctrl && (k === 'z' || k === 'Z')) { ev.preventDefault(); return deshacerUltimo(); }
   if (ctrl && k === '`') { ev.preventDefault(); $('#optFormulas').click(); return; }
   if (!ctrl && !ev.altKey && k.length === 1) { const f = $('#fx'); f.value = ''; f.focus(); }
 });
+/* Copiar y pegar como en Excel:
+   - Ctrl+C copia el rango (contenido del MdC que se ve); pegado dentro de la app, las fórmulas ajustan sus
+     referencias relativas a la celda destino (como Excel).
+   - Pegar desde Excel u otra app: valores en formato español (1.234,56 · 25% · S/ 1.234) y celdas entre comillas.
+   - Si se seleccionó un rango mayor, el bloque copiado se repite para llenarlo (1 celda → todo el rango).
+   - Ctrl+Z deshace la última edición hecha en esta sesión. */
+S.clip = null; S.deshacer = [];
 function copySel() {
-  const [ra, rb, ca, cb] = selRange(); const lines = [];
+  const [ra, rb, ca, cb] = selRange(); const lines = [], celdas = [];
   for (let v = ra; v <= rb; v++) {
-    const row = [];
-    for (let c = ca; c <= cb; c++) { const d = cellData(S.rowMap[v], c); row.push(d && d.content != null ? String(d.content) : ''); }
-    lines.push(row.join('\t'));
+    const row = [], rowC = [];
+    for (let c = ca; c <= cb; c++) {
+      const d = cellData(S.rowMap[v], c);
+      const t = d && d.content != null ? String(d.content) : '';
+      row.push(/[\t\n"]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t);
+      rowC.push({ texto: t, origen: colName(c) + S.rowMap[v] });
+    }
+    lines.push(row.join('\t')); celdas.push(rowC);
   }
-  navigator.clipboard.writeText(lines.join('\n')).then(() => toast(`Copiadas ${(rb - ra + 1) * (cb - ca + 1)} celdas (contenido de ${S.active})`));
+  const text = lines.join('\n');
+  S.clip = { text, celdas, sheet: S.sheet, rango: `${addrOf(ra, ca)}:${addrOf(rb, cb)}` };
+  const n = (rb - ra + 1) * (cb - ca + 1);
+  const fin = () => toast(`Copiadas ${n} celdas de ${AL(S.active)} (${S.clip.rango}). Ctrl+V para pegar.`);
+  try { navigator.clipboard.writeText(text).then(fin, fin); } catch (e) { fin(); }
+}
+function leerTSV(text) {
+  // TSV de Excel: celdas con tabulador/salto/comillas van entre comillas dobles
+  const rows = [[]]; let cur = '', q = false;
+  text = text.replace(/\r\n?/g, '\n');
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; }
+      else cur += ch;
+    } else if (ch === '"' && cur === '') q = true;
+    else if (ch === '\t') { rows[rows.length - 1].push(cur); cur = ''; }
+    else if (ch === '\n') { rows[rows.length - 1].push(cur); cur = ''; rows.push([]); }
+    else cur += ch;
+  }
+  rows[rows.length - 1].push(cur);
+  if (rows.length > 1 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') rows.pop();
+  return rows;
+}
+function limpiarPegado(t) {
+  // montos de Excel con moneda o contables: «S/ 1.234,56», «$ 1,234.56», «(1.234)»
+  let x = t.trim();
+  const m = x.match(/^\(?\s*(?:S\/|US\$|\$|€|PEN|USD|EUR)?\s*(-?[\d.,]+\s*%?)\s*\)?$/);
+  if (m && /\d/.test(m[1]) && x !== m[1]) return (/^\(.*\)$/.test(x) ? '-' : '') + m[1].trim();
+  return t;
 }
 document.addEventListener('paste', ev => {
   if (S.view !== 'hoja' || document.activeElement !== $('#grid')) return;
   const text = (ev.clipboardData || window.clipboardData).getData('text');
   if (!text) return;
   ev.preventDefault();
-  const rows = text.replace(/\r/g, '').replace(/\n$/, '').split('\n').map(l => l.split('\t'));
-  const cambios = [];
-  rows.forEach((row, i) => row.forEach((val, j) => {
-    const vr = S.sel.vr + i, c = S.sel.c + j;
-    if (vr < S.rowMap.length) cambios.push({ addr: addrOf(vr, c), texto: val, ambito: [...S.scope] });
-  }));
-  if (cambios.length > 200 && !confirm(`¿Pegar ${cambios.length} celdas en ${[...S.scope].join(', ')}?`)) return;
-  commit(cambios, `Pegar ${rows.length}×${rows[0].length} en ${addrOf(S.sel.vr, S.sel.c)}`);
+  const interno = S.clip && S.clip.text === text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+  const bloque = interno ? S.clip.celdas : leerTSV(text).map(r => r.map(t => ({ texto: limpiarPegado(t) })));
+  const h = bloque.length, w = Math.max(...bloque.map(r => r.length));
+  const [ra, rb, ca, cb] = selRange();
+  const selH = rb - ra + 1, selW = cb - ca + 1;
+  // como Excel: si la selección es múltiplo del bloque, se repite; si no, se pega una vez desde la celda activa
+  const repH = selH > 1 && selH % h === 0 ? selH / h : 1, repW = selW > 1 && selW % w === 0 ? selW / w : 1;
+  const r0 = S.rowMap[ra], cambios = [];
+  for (let ti = 0; ti < repH; ti++) for (let tj = 0; tj < repW; tj++)
+    bloque.forEach((row, i) => row.forEach((cel, j) => {
+      const ch = { addr: colName(ca + tj * w + j) + (r0 + ti * h + i), texto: cel.texto, ambito: [...S.scope] };
+      if (cel.origen && String(cel.texto).startsWith('=')) ch.origen = cel.origen;   // ajustar referencias
+      cambios.push(ch);
+    }));
+  if (cambios.length > 500 && !confirm(`¿Pegar ${cambios.length} celdas en ${ALS(S.scope)}?`)) return;
+  commit(cambios, `Pegar ${h}×${w}${repH * repW > 1 ? ` ×${repH * repW}` : ''} en ${colName(ca)}${r0}${interno ? ` (desde ${S.clip.rango})` : ''}`);
 });
+async function deshacerUltimo() {
+  const e = S.deshacer.pop();
+  if (!e) return toast('No hay ediciones de esta sesión para deshacer (el Registro tiene todas).');
+  try {
+    await api(`/api/registro/${e.id}/revertir`, { method: 'POST' });
+    toast(`↶ Deshecho: ${e.label || e.id} (${e.cells.length} celda${e.cells.length > 1 ? 's' : ''})`);
+    await afterEdit();
+  } catch (err) { toast(err.message, true); }
+}
 function jumpDiff(dir) {
   if (!S.diffCells.length) return toast('Esta hoja no tiene diferencias entre MdC.');
   const cur = [S.rowMap[S.sel.vr], S.sel.c];

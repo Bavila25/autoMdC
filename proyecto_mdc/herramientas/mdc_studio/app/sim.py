@@ -81,7 +81,7 @@ class Simulador:
         """Celdas editadas en el registro que aún no están en la última versión recalculada."""
         v = self.ws.latest_recalc()
         inc = set(v['entries']) if v else set()
-        return sum(1 for (c, s, a), (_, eid) in self.ws.overlay.items() if c == code and eid not in inc)
+        return sum(1 for (c, s, a), (_, eid) in self.ws.overlay.items() if c == code and eid not in inc and self.ws.es_pendiente(c, s, a, eid))
 
     # -------------------------------------------------------------- mapa perfil -> LS
     def perfil_ls(self, code):
