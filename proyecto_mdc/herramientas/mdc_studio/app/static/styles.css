@@ -458,3 +458,6 @@ td.neg{color:var(--err);font-weight:700}
 .rc-i.calculando,.rc-i.leyendo{background:#1e3a8a;color:#bfdbfe}
 .rc-i.listo{background:#14532d;color:#bbf7d0}
 .rc-i.error{background:#7f1d1d;color:#fecaca}
+
+/* ancho de columnas: arrastrar el borde del encabezado */
+body.redim, body.redim *{cursor:col-resize !important;user-select:none !important}

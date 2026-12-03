@@ -123,9 +123,20 @@ def read_workbook(path, on_sheet=None):
     return out
 
 
+def ruta_larga(p):
+    """En Windows, rutas de más de ~200 caracteres con el prefijo \\\\?\\ (sin el límite de 260)."""
+    import os
+    if os.name != 'nt' or not p:
+        return p
+    p = os.path.abspath(p)
+    if p.startswith('\\\\?\\') or len(p) < 200:
+        return p
+    return '\\\\?\\UNC\\' + p[2:] if p.startswith('\\\\') else '\\\\?\\' + p
+
+
 def read_values(path, sheets=None):
     """Solo valores (para archivos recalculados)."""
-    wbv = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    wbv = openpyxl.load_workbook(ruta_larga(path), read_only=True, data_only=True)
     out = {}
     for ws in wbv.worksheets:
         if sheets is not None and ws.title not in sheets:
