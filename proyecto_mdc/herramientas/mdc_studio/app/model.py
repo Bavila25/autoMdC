@@ -431,16 +431,28 @@ class Workspace:
                 return v
         return None
 
-    def _values_override(self, code, sheet):
-        """Valores recalculados de la última versión recalculada (si existe)."""
-        v = self.latest_recalc()
-        if not v or code not in v['recalc']:
-            return None, None
+    def recalc_vigente(self, code, v=None):
+        """Ruta recalculada válida de ese MdC en la versión v (o la última recalculada), o None.
+        No vale si el original es más nuevo (se editó en Excel, se releyó o se subió otro archivo)."""
+        v = v if v is not None else self.latest_recalc()
+        if not v or code not in (v.get('recalc') or {}):
+            return None
         path = v['recalc'][code]
         try:
-            if os.path.abspath(path) == os.path.abspath(self.by_code(code)['path']):
-                return None, None                    # sin cambios: se usan los valores guardados del original
-        except KeyError:
+            orig = self.by_code(code)['path']
+            if os.path.abspath(path) == os.path.abspath(orig):
+                return None                              # sin cambios: valores guardados del original
+            if os.path.getmtime(orig) > os.path.getmtime(path):
+                return None                              # el original cambió después de ese recálculo
+        except (KeyError, OSError):
+            return None
+        return path
+
+    def _values_override(self, code, sheet):
+        """Valores recalculados de la última versión recalculada (si existe y sigue vigente)."""
+        v = self.latest_recalc()
+        path = self.recalc_vigente(code, v)
+        if path is None:
             return None, None
         key = ('vals', path, sheet)
         if key not in self._raw_mem:
@@ -586,9 +598,12 @@ class Workspace:
                     if row is None:
                         row = cells[a] = [[None, None, 0] for _ in range(n)]
                     row[i][0] = c
-                    row[i][1] = vals.get(a) if vals is not None else v
+                    calc = is_formula(c) or isinstance(c, dict)     # una constante vale lo que dice el archivo
+                    row[i][1] = vals.get(a) if (vals is not None and calc) else v
                 if vals is not None:
                     for a, v in vals.items():
+                        if a in d and not (is_formula(d[a][0]) or isinstance(d[a][0], dict)):
+                            continue
                         row = cells.get(a)
                         if row is None:
                             row = cells[a] = [[None, None, 0] for _ in range(n)]
@@ -610,6 +625,8 @@ class Workspace:
                     if included is None or eid not in included:
                         row[i][2] |= 2
                         row[i][1] = None if is_formula(content) else content
+                    elif not (is_formula(content) or isinstance(content, dict)):
+                        row[i][1] = content              # constante editada: su valor es ella misma
             # margen en vivo: precios simulados al instante (exactos) mientras no se recalcula
             for code in self.codes:
                 sim = (self._sim_margen(code) or {}).get(sheet)
@@ -1011,7 +1028,10 @@ class Workspace:
         if not prev or 'firma' not in prev:
             return [c for c in self.codes if firma[c]]
         pf = prev['firma']
-        return [c for c in self.codes if firma[c] != pf.get(c, []) or (firma[c] and c not in (prev.get('recalc') or {}))]
+        rec = prev.get('recalc') or {}
+        return [c for c in self.codes if firma[c] != pf.get(c, []) or (firma[c] and c not in rec)
+                or (firma[c] and c in rec and self.recalc_vigente(c, prev) is None
+                    and os.path.abspath(rec[c]) != os.path.abspath(self.by_code(c)['path']))]
 
     def recalc_parcial(self, nota='Recálculo automático'):
         """Guarda versión y recalcula SOLO los MdC con cambios; los demás conservan sus valores válidos."""
@@ -1025,8 +1045,8 @@ class Workspace:
             c = m['code']
             if c in pend:
                 continue
-            base[c] = prev['recalc'][c] if prev and c in (prev.get('recalc') or {}) else m['path']
-        prev_paths = {c: (prev['recalc'][c] if prev and c in (prev.get('recalc') or {}) else self.by_code(c)['path']) for c in pend}
+            base[c] = self.recalc_vigente(c, prev) or m['path']
+        prev_paths = {c: self.recalc_vigente(c, prev) or self.by_code(c)['path'] for c in pend}
 
         def impacto():                                   # antes de dar el recálculo por terminado
             self.recalc_job.msg = 'Comparando valores antes y después…'

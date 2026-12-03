@@ -117,6 +117,9 @@ class Libro:
             if v is None:
                 raise ValueError(f'No existe la versión {fuente}')
             files = dict(v.get('recalc') or {})
+            for c in list(files):                        # el original cambió después de ese recálculo
+                if ws.recalc_vigente(c, v) is None and not (ws._firma().get(c)):
+                    files[c] = ws.by_code(c)['path']
         faltan = [c for c in CODIGOS if c not in files or not os.path.exists(files[c])]
         if faltan:
             raise ValueError('Faltan MdC en la fuente: ' + ', '.join(faltan) +
