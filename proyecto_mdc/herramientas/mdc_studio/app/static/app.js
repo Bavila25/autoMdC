@@ -759,7 +759,7 @@ function pintarNotaInsp(addr) {
   box.appendChild(dep);
   $('#btnDep').onclick = verDependientes;
   div.innerHTML = `<h4>Color y comentario <span class="sub">${n > 1 ? n + ' celdas seleccionadas' : addr}</span></h4>
-    ${ex && ex[0] ? `<div class="hint">Color de Excel: <span class="sw2" style="background:#${ex[0]}"></span> #${ex[0]}</div>` : ''}
+    ${ex && ex[0] ? `<div class="hint">Color de Excel: <span class="sw2" style="background:#${ex[0]}"></span> #${ex[0]}${(S.fmt.por_regla || []).includes(addr) ? ' · <b>por formato condicional</b> (cambia con el valor)' : ''}</div>` : ''}
     ${cm ? `<div class="cmx"><b>Comentario de Excel${cm.autor ? ' · ' + esc(cm.autor) : ''}</b><div>${esc(cm.texto).replace(/\n/g, '<br>')}</div></div>` : ''}
     <div class="pal">${PALETA.map(c => `<button class="swb${nt.color === c ? ' on' : ''}" data-col="${c}" style="background:${c}" title="Pintar ${c}"></button>`).join('')}
       <input type="color" id="colLibre" value="${nt.color || '#ffff00'}" title="Otro color"><button class="mini" data-col="">Quitar color</button></div>

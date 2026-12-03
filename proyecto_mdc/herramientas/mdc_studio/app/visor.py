@@ -115,6 +115,11 @@ class Visor:
             xc = self.cache.get(xk)
         xfs = xc[1] if xc and xc[0] == mt else xlsx_io.estilos_libro(path)
         data = {'excel': xlsx_io.estilos_hoja(path, paths[sheet], xfs), 'comentarios': xlsx_io.comentarios_hoja(path, paths[sheet])}
+        try:                                               # formato condicional con los valores guardados del archivo
+            from . import condicional as CF
+            data['excel'] = CF.superponer(data['excel'], CF.evaluar_archivo(path, paths[sheet], sheet, self._datos(path)))
+        except Exception as err:                           # noqa: BLE001
+            print('formato condicional:', sheet, err)
         with self.lock:
             self.cache[xk] = (mt, xfs)
             self.cache[key] = (mt, data)

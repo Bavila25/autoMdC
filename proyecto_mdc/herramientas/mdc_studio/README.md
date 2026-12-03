@@ -203,6 +203,11 @@ Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studi
 - La grilla muestra los **colores del Excel** (relleno, color de letra y negrita, incluidos los colores de tema con su
   tinte) y los **comentarios de Excel** (triángulo rojo; también los encadenados, sin el aviso en inglés). Casilla
   «Colores de Excel» para ocultarlos.
+- **Formato condicional de Excel** (verde si cuadra, rojo si no, gris si es cero…): la app evalúa las reglas de cada hoja
+  con los valores vigentes del MdC que se ve (con ediciones y recálculos) y pinta como Excel (p. ej. verde fuerte `00B050`
+  vs verde claro `C6EFCE`). El inspector indica «por formato condicional» cuando el color sale de una regla. Soporta
+  comparaciones de celda, fórmulas (con nombres definidos), duplicados, texto y escalas de color; las barras de datos no
+  se dibujan. También en el panel derecho (Anexo, Dimensionado), con los valores guardados del archivo.
 - **Colores y comentarios propios**: en el inspector, sección «Color y comentario», para la celda o la selección, en el MdC
   que se ve o en todo el ámbito «Editar en». Triángulo azul = comentario propio. En el panel derecho también (incluido el Anexo).
 - Se guardan en el proyecto (`notas.json`), no modifican los xlsx, y se exportan con «Exportar notas (CSV)».
