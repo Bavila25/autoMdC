@@ -553,7 +553,14 @@ def formato(sheet: str, code: str):
         f = w.formato(code, sheet)
     except KeyError:
         raise HTTPException(404, 'MdC no encontrado')
-    return {**f, 'notas': w.notas(code, sheet)}
+    excel, n_cf, por_regla = f['excel'], 0, []
+    try:                                                   # formato condicional con los valores vigentes
+        from .condicional import superponer
+        cf, _st = w.formato_cf(code, sheet)
+        excel, n_cf, por_regla = superponer(excel, cf), len(cf), sorted(cf)
+    except Exception as err:                               # noqa: BLE001 (un error de regla no debe tumbar la vista)
+        print('formato condicional:', sheet, err)
+    return {**f, 'excel': excel, 'condicional': n_cf, 'por_regla': por_regla, 'notas': w.notas(code, sheet)}
 
 
 @app.post('/api/notas')

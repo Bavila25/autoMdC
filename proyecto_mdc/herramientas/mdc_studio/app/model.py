@@ -448,6 +448,38 @@ class Workspace:
         self._raw_mem[key] = data
         return data
 
+    def formato_cf(self, code, sheet):
+        """Formato condicional de Excel evaluado con los valores vigentes del MdC: {celda: [relleno, letra, negrita]}."""
+        from . import condicional as CF
+        m = self.by_code(code)
+        key = ('cf', code, sheet)
+        if key not in self._raw_mem:
+            paths = xlsx_io.sheet_xml_paths(m['path'])
+            if sheet not in paths:
+                self._raw_mem[key] = []
+            else:
+                dk = ('dxfs', code)
+                if dk not in self._raw_mem:
+                    self._raw_mem[dk] = CF.dxfs_libro(m['path'])
+                dx, tema = self._raw_mem[dk]
+                self._raw_mem[key] = CF.reglas_hoja(m['path'], paths[sheet], dx, tema)
+            nk = ('nombres', code)
+            if nk not in self._raw_mem:
+                self._raw_mem[nk] = CF.nombres_libro(m['path'])
+        reglas = self._raw_mem[key]
+        if not reglas:
+            return {}, {'reglas': 0, 'omitidas': 0}
+        i = self.codes.index(code)
+        def getv(h, a):
+            row = self.unified(h)['cells'].get(a) if h in self._book_index(m) else None
+            return row[i][1] if row else None
+        from openpyxl.utils import column_index_from_string as ci
+        existentes = []
+        for a in self.unified(sheet)['cells']:
+            mm = re.match(r'([A-Z]+)(\d+)', a)
+            existentes.append((ci(mm.group(1)), int(mm.group(2))))
+        return CF.evaluar(reglas, sheet, getv, existentes, self._raw_mem.get(('nombres', code)))
+
     # notas de la app: color y comentario por celda, guardados en notas.json (no tocan los xlsx)
     def notas(self, clave=None, sheet=None):
         n = self._load_json('notas.json', {}) or {}
