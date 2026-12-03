@@ -134,7 +134,7 @@ class Proyecto:
                          'pendiente': pendiente, 'completo': lst['completo']},
             'archivos': archivos, 'retirados': retirados,
             'roles': [{'code': c, 'label': ALIAS[c], 'hoja': HOJA_ANEXO[c], 'libre': c not in usados} for c in ROLES],
-            'libreoffice': bool(w.soffice_path()),
+            'libreoffice': w.puede_recalcular(),
         }
 
     # ------------------------------------------------------------------ crear MdC

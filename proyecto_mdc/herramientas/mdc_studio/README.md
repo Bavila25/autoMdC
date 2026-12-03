@@ -225,7 +225,23 @@ Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studi
 - La tasa de un perfil sale de su sueldo (banda de `LSn!F`): un cambio de sueldo o de tasa sigue el mismo camino.
 - Para llevar el cambio a los otros MdC: el aviso de sincronía («Propagar a …») o la vista Libro (propagación).
 
-## 13. Notas del modelo
+## 13. Anexo del proyecto, vivo por bloque
+
+- El **Anexo del proyecto** (el que subió en Archivos) es el que se trabaja: vista *Anexo 7*, tarjeta «Anexo del
+  proyecto». Cada bloque sale de un MdC: 02 ← Indep, 03 ← Bloques, 04 ← EU+Can (8-17), EU+Inf (18-48), Can+Inf (49-77),
+  05 ← Integral. La tabla dice por bloque: *al día*, *N celdas por actualizar* o *cambios sin recalcular*.
+- **Actualizar** escribe en el mismo archivo **solo los bloques que cambiaron** (H:P; con el Indep, también la
+  dotación y las fórmulas de la columna G). Antes guarda una copia del Anexo anterior en `originales/_retirados/`.
+- **Mantener el Anexo al día solo**: al cambiar el margen de un MdC, su bloque se actualiza al instante (precio exacto);
+  con otros cambios (sueldos, FTE…), al terminar el recálculo de ese MdC. Si cambian varios MdC, cada uno actualiza su bloque.
+- Probado: margen de Can+Inf a 24 % → cambian solo las filas 49-77 de 04_Combinaciones; un sueldo de Can+Inf → al
+  terminar el recálculo cambian solo sus 4 líneas afectadas.
+- «Generar una copia del Anexo 7» sigue disponible (archivo nuevo en `salida/`, con verificación).
+
+**Recalcular sin LibreOffice (Windows)**: si hay Microsoft Excel y `pywin32` (se instala con `requirements.txt`), la app
+recalcula con Excel en segundo plano (oculto, de a un MdC). LibreOffice sigue siendo la opción preferida si está instalado.
+
+## 14. Notas del modelo
 
 - El **margen** que usan los precios es `DASHBOARD!C9:C18` (una celda por LS: LS1 = C9 … LS10 = C18).
   - En los MdC originales, `DASHBOARD!D6` («Insert Margin here») no alimenta los precios.

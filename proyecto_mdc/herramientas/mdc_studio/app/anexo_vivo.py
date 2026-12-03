@@ -1,0 +1,184 @@
+"""Anexo 7 vivo: el Anexo del proyecto se actualiza por bloque, en el mismo archivo.
+
+Cada bloque del Anexo sale de un solo MdC (02 ← IND, 03 ← BLQ, 04 ← B12 / B13 / B23, 05 ← T123). Se compara lo que
+tiene el Anexo con los valores VIGENTES de su MdC (los de la grilla: última versión recalculada, o el precio simulado
+exacto si solo cambió el margen) y se actualizan solo los bloques distintos:
+- celdas H:P del bloque (Fee A1, deflactores y fees A2..A5);
+- con el bloque del IND, también 08_Dotacion!G (FTE propuesto, solo filas sin F) y las fórmulas de la columna G.
+Un MdC con cambios que aún no se recalculan (p. ej. un sueldo sin recálculo) queda «pendiente»: su bloque no se toca
+hasta que se recalcule. Antes de escribir se guarda una copia del Anexo anterior en originales/_retirados/<fecha>/.
+"""
+import datetime
+import os
+import re
+import shutil
+import sys
+
+import openpyxl
+
+from . import archivos as AR
+from . import xlsx_io
+
+HERR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+if HERR not in sys.path:
+    sys.path.insert(0, HERR)
+import generar_anexo7 as GA  # noqa: E402
+
+COLS = 'HIJKLMNOP'
+MARGEN = re.compile(r'C(9|1[0-8])|D6')
+ALIAS = {'IND': 'Indep', 'BLQ': 'Bloques', 'B12': 'EU+Can', 'B13': 'EU+Inf', 'B23': 'Can+Inf', 'T123': 'Integral'}
+TOL = 1e-9
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _igual(a, b):
+    if _num(a) and _num(b):
+        return abs(a - b) <= TOL * max(1, abs(a))
+    return a == b or (a in (None, '') and b in (None, ''))
+
+
+class AnexoVivo:
+    def __init__(self, ws):
+        self.ws = ws
+
+    def ruta(self):
+        lst = AR.listar(self.ws)
+        if not lst['anexos']:
+            raise ValueError('Suba el Anexo 7 del proyecto en Archivos.')
+        return os.path.join(self.ws.orig_dir, lst['anexos'][0])
+
+    # ------------------------------------------------------------------ valores vigentes del MdC
+    def _vigente(self, code, sheet, addr):
+        ws = self.ws
+        i = ws.codes.index(code)
+        row = ws.unified(sheet)['cells'].get(addr)
+        return row[i][1] if row else None
+
+    def _situacion(self, code):
+        """'al_dia' (sin cambios pendientes), 'simulado' (solo margen, precio exacto) o 'pendiente'."""
+        ws = self.ws
+        v = ws.latest_recalc()
+        inc = set(v['entries']) if v else set()
+        pend = [(s, a) for (c, s, a), (_, eid) in ws.overlay.items() if c == code and eid not in inc]
+        if code in ws.codigos_pendientes() and not pend:
+            pend = [('?', '?')]                       # cambios deshechos sin recalcular
+        if not pend:
+            return 'al_dia', 0
+        if all(s == 'DASHBOARD' and MARGEN.fullmatch(a) for s, a in pend):
+            return 'simulado', len(pend)
+        return 'pendiente', len(pend)
+
+    # ------------------------------------------------------------------ estado por bloque
+    def estado(self):
+        ws = self.ws
+        path = self.ruta()
+        wv = openpyxl.load_workbook(path, data_only=True)
+        wf = openpyxl.load_workbook(path)
+        bloques = []
+        for code, (_p, hoja, r0, r1) in GA.MDC.items():
+            b = {'code': code, 'alias': ALIAS[code], 'hoja': hoja, 'filas': f'{r0}-{r1}', 'celdas': 0, 'lineas': [],
+                 'situacion': None, 'pendientes': 0, 'error': None}
+            if code not in ws.codes:
+                b['error'] = 'falta el MdC'
+                bloques.append(b)
+                continue
+            b['situacion'], b['pendientes'] = self._situacion(code)
+            dif = self._diferencias(code, hoja, r0, r1, wv, wf)
+            if isinstance(dif, str):
+                b['error'] = dif
+            else:
+                b['celdas'] = len(dif)
+                filas = {}
+                for (h, a, antes, nuevo) in dif:
+                    if a[0] == 'H' and h == hoja:
+                        r = int(a[1:])
+                        filas[r] = [r, wv[hoja][f'D{r}'].value, antes, nuevo,
+                                    (nuevo / antes - 1) if _num(antes) and _num(nuevo) and antes else None]
+                b['lineas'] = sorted(filas.values())
+            bloques.append(b)
+        return {'anexo': os.path.basename(path), 'fecha': datetime.datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec='seconds'),
+                'bloques': bloques, 'historial': (ws._load_json('anexo_historial.json', []) or [])[-10:][::-1]}
+
+    def _diferencias(self, code, hoja, r0, r1, wv, wf):
+        """[(hoja, celda, valor en el Anexo, valor vigente)] del bloque; texto si las filas no calzan."""
+        out = []
+        for r in range(r0, r1 + 1):
+            a_id, d_id = wv[hoja][f'A{r}'].value, wv[hoja][f'D{r}'].value
+            m_a, m_d = self._vigente(code, hoja, f'A{r}'), self._vigente(code, hoja, f'D{r}')
+            if (a_id, d_id) != (m_a, m_d):
+                return f'fila {r}: el Anexo tiene {a_id}/{d_id} y el MdC {m_a}/{m_d}'
+            for col in COLS:
+                cel = f'{col}{r}'
+                if isinstance(wf[hoja][cel].value, str) and str(wf[hoja][cel].value).startswith('='):
+                    continue                                   # el Anexo tiene fórmula: no se pisa
+                nuevo = self._vigente(code, hoja, cel)
+                if nuevo is None or not _num(nuevo):
+                    continue
+                antes = wv[hoja][cel].value
+                if not _igual(antes, nuevo):
+                    out.append((hoja, cel, antes, nuevo))
+        if code == 'IND':                                       # dotación desde el Independiente
+            dot = wf['08_Dotacion']
+            fte = {self._vigente('IND', '02_Servicios', f'D{r}'): self._vigente('IND', '02_Servicios', f'G{r}') for r in range(8, 43)}
+            for r in range(8, dot.max_row + 1):
+                rid = dot[f'A{r}'].value
+                if not rid or dot[f'F{r}'].value is not None:
+                    continue
+                m, g = fte.get(rid), dot[f'G{r}'].value
+                if _num(m) and (not _num(g) or abs(round(m, 6) - g) > 1e-6):
+                    nuevo = round(m, 6)
+                    out.append(('08_Dotacion', f'G{r}', g, int(nuevo) if nuevo == int(nuevo) else nuevo))
+        return out
+
+    # ------------------------------------------------------------------ actualizar
+    def actualizar(self, codes=None, incluir_simulados=True):
+        """Escribe en el Anexo del proyecto los bloques que cambiaron (o solo los de codes)."""
+        ws = self.ws
+        est = self.estado()
+        path = self.ruta()
+        wv = openpyxl.load_workbook(path, data_only=True)
+        wf = openpyxl.load_workbook(path)
+        edits, hechos, omitidos = {}, [], []
+        for b in est['bloques']:
+            if codes and b['code'] not in codes:
+                continue
+            if b['error'] or not b['celdas']:
+                continue
+            if b['situacion'] == 'pendiente' or (b['situacion'] == 'simulado' and not incluir_simulados):
+                omitidos.append({'code': b['code'], 'motivo': 'cambios sin recalcular'})
+                continue
+            _p, hoja, r0, r1 = GA.MDC[b['code']]
+            for (h, a, _antes, nuevo) in self._diferencias(b['code'], hoja, r0, r1, wv, wf):
+                edits.setdefault(h, {})[a] = nuevo
+            hechos.append({'code': b['code'], 'celdas': b['celdas'], 'lineas': len(b['lineas']), 'situacion': b['situacion']})
+        if not edits:
+            return {'ok': True, 'hechos': [], 'omitidos': omitidos, 'mensaje': 'El Anexo ya está al día con sus MdC.'}
+        # fórmulas de la columna G que alguien pisó con un número (se restauran)
+        dot = wf['08_Dotacion']
+        fila_dot = {dot[f'A{r}'].value: r for r in range(8, dot.max_row + 1) if dot[f'A{r}'].value}
+        for hoja in GA.HOJAS_PRECIO:
+            sh = wf[hoja]
+            for r in range(8, sh.max_row + 1):
+                rid, g = sh[f'D{r}'].value, sh[f'G{r}'].value
+                if rid in fila_dot and g is not None and not (isinstance(g, str) and g.startswith('=')):
+                    fr = fila_dot[rid]
+                    edits.setdefault(hoja, {})[f'G{r}'] = f'=IF(\'08_Dotacion\'!H{fr}="","",\'08_Dotacion\'!H{fr})'
+        lote = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        rdir = os.path.join(ws.orig_dir, AR.RETIRADOS, lote)
+        os.makedirs(rdir, exist_ok=True)
+        shutil.copy2(path, os.path.join(rdir, os.path.basename(path)))   # copia de seguridad
+        tmp = path + '.actualizando'
+        xlsx_io.write_package(path, tmp, edits, {})
+        os.replace(tmp, path)
+        hist = ws._load_json('anexo_historial.json', []) or []
+        hist.append({'fecha': lote, 'bloques': [h['code'] for h in hechos], 'celdas': sum(len(v) for v in edits.values()),
+                     'respaldo': f'_retirados/{lote}/{os.path.basename(path)}'})
+        ws._save_json('anexo_historial.json', hist[-50:])
+        return {'ok': True, 'hechos': hechos, 'omitidos': omitidos, 'respaldo': lote,
+                'celdas': sum(len(v) for v in edits.values())}
+
+    def auto(self):
+        return (self.ws._load_json('config_app.json', {}) or {}).get('anexo_auto', False)

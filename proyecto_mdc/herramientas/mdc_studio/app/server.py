@@ -12,6 +12,7 @@ from .proyecto import Proyecto
 from . import comparar as CMP
 from .visor import Visor, abrir_en_excel
 from .dependencias import Grafo
+from .anexo_vivo import AnexoVivo
 from .catalogo_proyectos import CatalogoProyectos
 from .model import Workspace, parse_input
 from .sim import Simulador
@@ -37,7 +38,7 @@ class AutoRecalc:
         self.lock = threading.Lock()
 
     def activo(self, w):
-        return bool(w.soffice_path()) and (w._load_json('config_app.json', {}) or {}).get('auto_recalc', True)
+        return w.puede_recalcular() and (w._load_json('config_app.json', {}) or {}).get('auto_recalc', True)
 
     def programar(self, segundos=None):
         w = WS
@@ -56,12 +57,27 @@ class AutoRecalc:
         if w.index_job.running or w.recalc_job.running or (LIB is not None and LIB.job['running']):
             self.programar(8)
             return
-        if not w.codigos_pendientes():
+        pend = w.codigos_pendientes()
+        if not pend:
             return
         try:
             w.recalc_parcial()
         except Exception as e:  # el error se ve en el indicador de recálculo
             w.recalc_job.error = str(e)
+            return
+        anexo_auto(w, pend)
+
+
+def anexo_auto(w, codes):
+    """Si está activo «Anexo al día», actualiza en el Anexo del proyecto los bloques de esos MdC."""
+    try:
+        av = AnexoVivo(w)
+        if av.auto():
+            r = av.actualizar(codes)
+            if r.get('hechos'):
+                w._save_json('anexo_ultimo.json', {**r, 'fecha': __import__('app.model', fromlist=['now_iso']).now_iso()})
+    except Exception as e:  # informativo: no corta la edición
+        w._save_json('anexo_ultimo.json', {'error': str(e)})
 
 
 AUTO = AutoRecalc()
@@ -117,7 +133,7 @@ def estado():
             'recalculo': w.recalc_job.as_dict(), 'hojas': sheets,
             'cambios': len(w.journal), 'versiones': w.versions[-10:],
             'pendientes': w.pending_by_code() if w.ready else {},
-            'libreoffice': bool(w.soffice_path()), 'workspace': w.root}
+            'libreoffice': w.puede_recalcular(), 'recalculador': w.recalculador(), 'workspace': w.root}
 
 
 # ------------------------------------------------------------------ archivos del espacio de trabajo
@@ -149,10 +165,42 @@ def impacto():
     return {'version': v['id'], 'ts': v.get('recalc_ts'), 'impacto': v['impacto']}
 
 
+@app.get('/api/anexo-vivo')
+def anexo_vivo_estado():
+    w = need_ready()
+    try:
+        e = AnexoVivo(w).estado()
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+    return {**e, 'auto': AnexoVivo(w).auto(), 'ultimo': w._load_json('anexo_ultimo.json', None),
+            'recalculador': w.recalculador()}
+
+
+@app.post('/api/anexo-vivo/actualizar')
+async def anexo_vivo_actualizar(req: Request):
+    b = await _body(req)
+    w = need_ready()
+    _sin_trabajos(w)
+    try:
+        return AnexoVivo(w).actualizar(b.get('codes') or None)
+    except ValueError as err:
+        raise HTTPException(400, str(err))
+
+
+@app.post('/api/anexo-vivo/auto')
+async def anexo_vivo_auto(req: Request):
+    w = ws()
+    b = await _body(req)
+    cfg = w._load_json('config_app.json', {}) or {}
+    cfg['anexo_auto'] = bool(b.get('activo'))
+    w._save_json('config_app.json', cfg)
+    return {'auto': cfg['anexo_auto']}
+
+
 @app.get('/api/auto-recalc')
 def auto_recalc_estado():
     w = ws()
-    return {'activo': AUTO.activo(w), 'libreoffice': bool(w.soffice_path()), 'pendientes': w.codigos_pendientes() if w.ready else []}
+    return {'activo': AUTO.activo(w), 'libreoffice': w.puede_recalcular(), 'recalculador': w.recalculador(), 'pendientes': w.codigos_pendientes() if w.ready else []}
 
 
 @app.post('/api/auto-recalc')
@@ -303,9 +351,19 @@ async def editar(req: Request):
         entry = w.edit(sheet, changes, label=body.get('label', ''))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    anexo = None
     if entry:
         AUTO.programar()
-    return {'ok': True, 'entrada': entry, 'sincronia': LIB.sincronia(sheet, entry)}
+        codes = sorted({c['code'] for c in entry['cells']})
+        av = AnexoVivo(w)
+        if av.auto():                                     # solo margen: precio exacto al instante → bloque al día ya
+            sim = [c for c in codes if av._situacion(c)[0] == 'simulado']
+            if sim:
+                try:
+                    anexo = av.actualizar(sim)
+                except ValueError as e:
+                    anexo = {'error': str(e)}
+    return {'ok': True, 'entrada': entry, 'sincronia': LIB.sincronia(sheet, entry), 'anexo': anexo}
 
 
 @app.get('/api/registro')
@@ -423,7 +481,7 @@ def libro_estado():
             'candidatos_base': L.todos_candidatos(), 'anexos': L.anexos(), 'maestro': 'IND',
             'codigos': ['IND', 'BLQ', 'B12', 'B13', 'B23', 'T123'],
             'pendientes': {c: p['celdas'] for c, p in pend.items() if p['celdas']},
-            'libreoffice': bool(w.soffice_path())}
+            'libreoffice': w.puede_recalcular()}
 
 
 @app.get('/api/libro/resultado/{nombre}')

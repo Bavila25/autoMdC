@@ -260,10 +260,11 @@ function enlazarFlujo(e) {
 async function renderAnexo() {
   const box = $('#anexoView');
   if (!box.innerHTML) box.innerHTML = '<div class="empty">Cargando…</div>';
-  const [e, r] = await Promise.all([libroEstado(), resultado('anexo')]);
-  const lo = S.estado && S.estado.libreoffice;
+  const [e, r, av] = await Promise.all([libroEstado(), resultado('anexo'), api('/api/anexo-vivo').catch(err => ({ error: err.message }))]);
+  const lo = S.estado && S.estado.recalculador === 'LibreOffice';
   let h = '<div class="pgrid">';
-  h += `<div class="card span12"><h2>Generar el Anexo 7 desde los 6 MdC <span class="sub">copia valores H:P de cada bloque, dotación desde el IND y restaura la columna G</span></h2>
+  h += anexoVivoHtml(av);
+  h += `<div class="card span12"><h2>Generar una copia del Anexo 7 <span class="sub">archivo nuevo en salida/ (el del proyecto no se toca), con verificación opcional</span></h2>
     <div class="form">
       <label>Anexo base <select id="axBase" class="sel">${e.anexos.map(a => `<option>${esc(a)}</option>`).join('') || '<option value="">— suba el Anexo en Archivos —</option>'}</select></label>
       <label>Fuente de los MdC ${fuenteSelect('axFuente')}</label>
@@ -281,6 +282,7 @@ async function renderAnexo() {
     if (deflactor === 'cero' && !confirm('Llevar a 0% los deflactores negativos baja el precio de los años siguientes respecto del MdC. Es una decisión comercial. ¿Continuar?')) return;
     lanzar('/api/libro/anexo', { anexo: $('#axBase').value, fuente: $('#axFuente').value, deflactor, verificar: !solo && $('#axVerif').checked, solo_revisar: solo }, 'anexo');
   };
+  enlazarAnexoVivo(av);
   $('#axRevisar').onclick = () => go(true);
   $('#axGenerar').onclick = () => go(false);
 }
@@ -424,4 +426,46 @@ function mostrarSincronia(sheet, items) {
       await afterEdit();
     } catch (e) { toast(e.message, true); }
   };
+}
+
+/* ---------------------------------------------------------------- Anexo del proyecto, vivo por bloque */
+function anexoVivoHtml(av) {
+  if (av.error) return `<div class="card span12"><h2>Anexo del proyecto</h2><p class="warn">${esc(av.error)}</p></div>`;
+  const sit = b => b.error ? badge(b.error, 'rojo')
+    : b.situacion === 'pendiente' ? badge(`${b.pendientes} cambio(s) sin recalcular`, 'ambar')
+    : b.celdas ? badge(`${b.celdas} celdas por actualizar`, 'azul') + (b.situacion === 'simulado' ? ' ' + badge('margen: precio exacto', 'verde') : '')
+    : badge('al día', 'verde');
+  const porAct = av.bloques.filter(b => b.celdas && !b.error && b.situacion !== 'pendiente');
+  const pend = av.bloques.filter(b => b.situacion === 'pendiente');
+  let h = `<div class="card span12 flujocard"><h2>Anexo del proyecto <span class="sub">${esc(av.anexo)} · modificado ${fechaCorta(av.fecha)} · cada bloque sale de su MdC</span></h2>
+    <div class="acc"><button class="primary" id="avAct" ${porAct.length ? '' : 'disabled'}>Actualizar ${porAct.length ? porAct.map(b => esc(b.alias)).join(', ') : 'bloques cambiados'}</button>
+      <label class="tog" title="Al cambiar un MdC, su bloque se actualiza solo en el Anexo del proyecto (al instante si es el margen; si no, al terminar el recálculo)"><input type="checkbox" id="avAuto" ${av.auto ? 'checked' : ''}> Mantener el Anexo al día solo</label>
+      <button class="mini" id="avVer">Ver el Anexo al lado</button><button class="mini" id="avExcel">Abrir en Excel</button></div>
+    ${pend.length ? `<p class="hint">⚠ ${pend.map(b => esc(b.alias)).join(', ')}: tiene cambios que todavía no se recalculan. ${av.recalculador ? `Se recalcula con ${esc(av.recalculador)} (casilla «Recalcular al editar» o botón Recalcular) y después se actualiza su bloque.` : 'No hay LibreOffice ni Excel con pywin32 para recalcular aquí: abra el MdC en Excel, guárdelo y use «Releer archivos».'}</p>` : ''}
+    <div class="scroll"><table class="t"><tr><th>Bloque</th><th>Hoja del Anexo</th><th>Filas</th><th>Estado</th><th style="text-align:left">Líneas que cambian (Fee A1)</th><th></th></tr>`;
+  for (const b of av.bloques) {
+    const top = b.lineas.slice(0, 3).map(l => `${esc(l[1])} ${fmt(l[2])} → <b>${fmt(l[3])}</b>${l[4] != null ? ` (${(l[4] > 0 ? '+' : '') + PCT.format(l[4])})` : ''}`).join(' · ');
+    h += `<tr><td><b>${esc(b.alias)}</b></td><td>${esc(b.hoja)}</td><td>${esc(b.filas)}</td><td>${sit(b)}</td>
+      <td class="lab" style="text-align:left">${top}${b.lineas.length > 3 ? ` · y ${b.lineas.length - 3} más` : ''}</td>
+      <td>${b.celdas && !b.error && b.situacion !== 'pendiente' ? `<button class="mini" data-avb="${b.code}">Actualizar</button>` : ''}</td></tr>`;
+  }
+  h += '</table></div>';
+  if (av.historial && av.historial.length) h += `<p class="hint">Últimas actualizaciones: ${av.historial.slice(0, 5).map(x => `${esc(x.fecha)} · ${esc(x.bloques.map(c => AL(c)).join(', '))} (${x.celdas} celdas)`).join(' · ')}. El Anexo anterior queda en originales/_retirados/.</p>`;
+  h += '<p class="hint">Las fórmulas del Anexo (validación, 01_Cobertura) se recalculan al abrirlo en Excel.</p></div>';
+  return h;
+}
+function enlazarAnexoVivo(av) {
+  if (av.error) return;
+  const act = async codes => {
+    try {
+      const r = await api('/api/anexo-vivo/actualizar', { method: 'POST', body: JSON.stringify({ codes }) });
+      toast(r.hechos.length ? `Anexo actualizado: ${r.hechos.map(x => `${AL(x.code)} (${x.lineas} líneas)`).join(', ')}` : (r.mensaje || 'Nada que actualizar'));
+      renderAnexo();
+    } catch (e) { toast(e.message, true); }
+  };
+  $('#avAct').onclick = () => act(null);
+  document.querySelectorAll('[data-avb]').forEach(b => b.onclick = () => act([b.dataset.avb]));
+  $('#avAuto').onchange = async ev => { await api('/api/anexo-vivo/auto', { method: 'POST', body: JSON.stringify({ activo: ev.target.checked }) }); toast(ev.target.checked ? 'El Anexo se mantendrá al día con cada cambio de MdC' : 'Actualización automática del Anexo desactivada'); };
+  $('#avExcel').onclick = async () => { try { const r = await api('/api/abrir-excel', { method: 'POST', body: JSON.stringify({ id: 'mdc:' + av.anexo }) }); toast(r.mensaje); } catch (e) { toast(e.message, true); } };
+  $('#avVer').onclick = async () => { setView('hoja'); if (!P2.on) p2Toggle(true); await new Promise(r => setTimeout(r, 600)); const l = P2.libros.find(x => x.tipo === 'anexo'); if (l) await p2Abrir('lib:' + l.id, null); };
 }

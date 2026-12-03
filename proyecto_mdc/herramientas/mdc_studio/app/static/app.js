@@ -144,6 +144,7 @@ async function pollJobs() {
     S.pend = null; S.pendOrigen = null;
     await refreshAll();
     if (!e.recalculo.error) mostrarImpacto();
+    if (typeof P2 !== 'undefined' && P2.on && P2.tipo === 'lib') { P2.blocks.clear(); p2Render(); }
   }
 }
 async function refreshAll() {
@@ -453,6 +454,7 @@ async function commit(cambios, label = '') {
     toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${ALS(new Set(r.entrada.cells.map(c => c.code)))}`);
     await afterEdit();
     if (r.sincronia && r.sincronia.length) mostrarSincronia(S.sheet, r.sincronia);
+    if (r.anexo && r.anexo.hechos && r.anexo.hechos.length) toast(`Anexo del proyecto al día: ${r.anexo.hechos.map(x => `${AL(x.code)} (${x.lineas} líneas)`).join(', ')}`);
     marcarDependientes(S.active, S.sheet, [...new Set(r.entrada.cells.filter(c => c.code === S.active).map(c => c.addr))]);
   } catch (e) { toast(e.message, true); }
 }

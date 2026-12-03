@@ -470,7 +470,7 @@ class Libro:
         anexo = op.get('anexo') or (self.anexos() or [None])[0]
         if not anexo or anexo not in self.anexos():
             raise ValueError('Suba el Anexo 7 base en la vista Archivos.')
-        if self.ws.soffice_path() is None and self._hay_cambios():
+        if not self.ws.puede_recalcular() and self._hay_cambios():
             raise ValueError('Hay cambios en el registro y no hay LibreOffice para recalcular. Guarde la versión, '
                              'ábrala en Excel y súbala en Archivos.')
         self.lanzar('flujo', self._actualizar_todo, op, os.path.join(self.ws.orig_dir, anexo))

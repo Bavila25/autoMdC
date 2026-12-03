@@ -849,13 +849,65 @@ class Workspace:
                 return p
         return None
 
+    @staticmethod
+    def excel_disponible():
+        """Windows con Microsoft Excel y pywin32: se puede recalcular con Excel si no hay LibreOffice."""
+        if os.name != 'nt':
+            return False
+        import importlib.util
+        if not importlib.util.find_spec('win32com'):
+            return False
+        try:
+            import winreg
+            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, 'Excel.Application'))
+            return True
+        except OSError:
+            return False
+
+    def recalculador(self):
+        """'LibreOffice', 'Excel' o None."""
+        if self.soffice_path():
+            return 'LibreOffice'
+        if not hasattr(self, '_excel_ok'):
+            self._excel_ok = self.excel_disponible()
+        return 'Excel' if self._excel_ok else None
+
+    def puede_recalcular(self):
+        return self.recalculador() is not None
+
+    @staticmethod
+    def _recalc_excel(src, out):
+        """Copia src en out, la abre con Excel (oculto), recalcula todo y guarda. Requiere pywin32."""
+        import pythoncom
+        import win32com.client
+        shutil.copy2(src, out)
+        pythoncom.CoInitialize()
+        xl = None
+        try:
+            xl = win32com.client.DispatchEx('Excel.Application')
+            xl.Visible = False
+            xl.DisplayAlerts = False
+            xl.AskToUpdateLinks = False
+            xl.EnableEvents = False
+            wb = xl.Workbooks.Open(os.path.abspath(out), UpdateLinks=0, ReadOnly=False)
+            xl.CalculateFull()
+            wb.Save()
+            wb.Close(SaveChanges=False)
+        finally:
+            if xl is not None:
+                try:
+                    xl.Quit()
+                except Exception:
+                    pass
+            pythoncom.CoUninitialize()
+
     def start_recalc(self, vid=None):
         v = next((x for x in self.versions if x['id'] == vid), None) if vid else (self.versions[-1] if self.versions else None)
         if v is None:
             raise ValueError('Primero guarde una versión.')
-        if not self.soffice_path():
-            raise ValueError('No se encontró LibreOffice (soffice). Instálelo para recalcular desde la app, '
-                             'o abra los archivos de la versión en Excel (se recalculan al abrir).')
+        if not self.puede_recalcular():
+            raise ValueError('No se encontró LibreOffice ni Excel con pywin32. Instale LibreOffice, o «pip install pywin32» '
+                             'si tiene Excel, o abra los archivos de la versión en Excel (se recalculan al abrir).')
         threading.Thread(target=self._recalc, args=(v,), daemon=True).start()
 
     def _firma(self):
@@ -946,6 +998,9 @@ class Workspace:
         items = [(c, p) for c, p in v['files'].items() if not solo or c in solo]
         job.running, job.error, job.done, job.total = True, None, 0, len(items)
         soffice = self.soffice_path()
+        motor = 'LibreOffice' if soffice else 'Excel'
+        if not soffice:
+            workers = 1                                   # Excel: de a un libro
         outdir = os.path.join(v['dir'], '_recalculado')
         os.makedirs(outdir, exist_ok=True)
         done, errors = {}, []
@@ -954,6 +1009,14 @@ class Workspace:
             code, path = item
             prof = tempfile.mkdtemp(prefix='mdc_lo_')
             try:
+                if not soffice:                           # sin LibreOffice: Excel por COM (Windows)
+                    sub = os.path.join(outdir, code)
+                    os.makedirs(sub, exist_ok=True)
+                    out = os.path.join(sub, os.path.basename(path))
+                    self._recalc_excel(path, out)
+                    self._store_values(out)
+                    done[code] = out
+                    return
                 os.makedirs(os.path.join(prof, 'user'), exist_ok=True)
                 with open(os.path.join(prof, 'user', 'registrymodifications.xcu'), 'w', encoding='utf-8') as fh:
                     fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
@@ -974,9 +1037,9 @@ class Workspace:
             finally:
                 shutil.rmtree(prof, ignore_errors=True)
                 job.done += 1
-                job.msg = f'Recalculando {", ".join(c for c, _ in items)} con LibreOffice ({job.done}/{job.total} listos)'
+                job.msg = f'Recalculando {", ".join(c for c, _ in items)} con {motor} ({job.done}/{job.total} listos)'
 
-        job.msg = f'Recalculando {", ".join(c for c, _ in items)} con LibreOffice (0/{job.total} listos)'
+        job.msg = f'Recalculando {", ".join(c for c, _ in items)} con {motor} (0/{job.total} listos)'
         try:
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 list(ex.map(one, items))
