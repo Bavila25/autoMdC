@@ -74,10 +74,18 @@ Se abre el navegador en http://127.0.0.1:8765. La primera vez lee todas las hoja
     Con operación, una fórmula queda `=(fórmula)*1,05`, el texto no cambia y la celda vacía cuenta como 0.
     Ctrl+Shift+V pega solo valores directo.
   - Clic derecho en la grilla: cortar, copiar, pegar, pegado especial, vaciar, deshacer.
-  - Ctrl+Z deshace la última edición de la sesión (hasta 100); el Registro guarda todas.
+  - Ctrl+Z deshace la última edición de la sesión (hasta 100); el Registro guarda todas. Ctrl+Y (o Ctrl+Shift+Z)
+    la rehace; una edición nueva borra lo que se podía rehacer, como en Excel.
   - Editar algo de lo que no depende ninguna fórmula ni nombre definido (comentarios, etiquetas, notas) no dispara
     el recálculo: queda al día al instante. Lo que sí afecta al cálculo se recalcula en segundo plano (~2 min por MdC
     con LibreOffice); se puede seguir editando y los cambios seguidos se agrupan en un solo recálculo.
+  - Barra de recálculo (bajo la cabecera): «Recalcula en N s» mientras espera por si sigue editando; luego el
+    porcentaje, MdC listos/total, tiempo restante y el estado de cada MdC (⟳ calculando, ⇣ leyendo valores, ✓ listo).
+    El tiempo se estima con lo que tardó cada MdC la última vez (la app lo aprende). «✕ Cancelar» lo detiene: las
+    ediciones se mantienen y los valores quedan con ⟳.
+  - Optimizaciones: LibreOffice recalcula varios MdC a la vez según los núcleos del PC (hasta 6); con Excel, dos
+    instancias y cada libro se calcula una sola vez (antes calculaba al abrir y otra vez con CalculateFull). Si se
+    edita algo más mientras un recálculo con LibreOffice va por menos de la mitad, se cancela y se recalcula todo junto.
   - Ctrl+` muestra las fórmulas.
 
 **Inspector (derecha)**

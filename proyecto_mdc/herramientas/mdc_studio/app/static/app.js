@@ -102,12 +102,47 @@ async function loadEstado() {
   $('#nCambios').textContent = e.cambios;
   const jobs = [];
   if (e.indexado.running) jobs.push(`⟳ ${e.indexado.msg}`);
-  if (e.recalculo.running) jobs.push(`⟳ ${e.recalculo.msg} (${e.recalculo.done}/${e.recalculo.total})`);
-  if (e.recalculo.error) jobs.push(`⚠ Recalculo: ${e.recalculo.error}`);
+  if (e.recalculo.error && !e.recalculo.running) jobs.push(`⚠ Recalculo: ${e.recalculo.error}`);
   $('#jobs').textContent = jobs.join(' · ');
+  $('#jobs').title = jobs.join('\n');
+  barraRecalculo(e);
   $('#btnRecalc').disabled = !e.libreoffice || !e.versiones.length || e.recalculo.running;
   $('#btnRecalc').title = e.libreoffice ? 'Recalcula la última versión guardada con LibreOffice' : 'LibreOffice no está instalado: abra la versión en Excel para recalcular';
   return e;
+}
+
+/* Barra de recálculo (arriba): porcentaje, MdC listos/total, tiempo restante y estado de cada MdC.
+   El porcentaje se estima con lo que tardó cada MdC la última vez (la app lo aprende). */
+const durTxt = s => s == null ? '' : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
+function barraRecalculo(e) {
+  const box = $('#rcBar'), r = e.recalculo;
+  if (!box) return;
+  if (!r.running && e.auto_en == null) { box.hidden = true; return; }
+  box.hidden = false;
+  if (!r.running) {                                    // esperando por si sigue editando
+    box.className = 'rcbar espera'; box.dataset.modo = 'espera';
+    box.innerHTML = `<span class="rc-t">⏱ Recalcula en ${e.auto_en} s</span><span class="rc-s">(espera por si sigue editando)</span>`;
+    return;
+  }
+  if (box.dataset.modo !== 'corre') {                  // se arma una vez; luego solo cambian los números
+    box.className = 'rcbar'; box.dataset.modo = 'corre';
+    box.innerHTML = `<div class="rc-top"><span class="rc-t"></span><b class="rc-pct"></b><span class="rc-n"></span><span class="rc-s"></span>
+        <button class="rc-x" title="Cancelar el recálculo (las ediciones se mantienen; vuelve a recalcular al editar o con «Recalcular»)">✕ Cancelar</button></div>
+      <div class="rc-track"><div class="rc-fill"></div></div><div class="rc-items"></div>`;
+    box.querySelector('.rc-x').onclick = async ev => {
+      ev.stopPropagation();
+      if (!confirm('¿Cancelar el recálculo? Las ediciones se mantienen; los valores quedan sin recalcular (⟳).')) return;
+      try { await api('/api/recalcular/cancelar', { method: 'POST' }); toast('Cancelando el recálculo…'); } catch (err) { toast(err.message, true); }
+    };
+  }
+  const est = { espera: '·', calculando: '⟳', leyendo: '⇣', listo: '✓', error: '✕' };
+  const nom = { espera: 'en cola', calculando: 'calculando', leyendo: 'leyendo valores', listo: 'listo', error: 'error' };
+  box.querySelector('.rc-t').textContent = '⟳ ' + (r.fase === 'comparando' ? 'Comparando antes y después' : `Recalculando con ${r.motor}`);
+  box.querySelector('.rc-pct').textContent = Math.round(r.pct) + '%';
+  box.querySelector('.rc-n').textContent = `${r.done}/${r.total} MdC listos`;
+  box.querySelector('.rc-s').textContent = (r.eta != null ? `· faltan ~${durTxt(r.eta)}` : '') + (r.transcurrido != null ? ` · lleva ${durTxt(r.transcurrido)}` : '') + (r.workers > 1 ? ` · ${r.workers} a la vez` : '');
+  box.querySelector('.rc-fill').style.width = r.pct + '%';
+  box.querySelector('.rc-items').innerHTML = r.items.map(it => `<span class="rc-i ${it.estado}" title="${AL(it.code)}: ${nom[it.estado]}${it.seg ? ' · ' + durTxt(it.seg) : ''}${it.esperado ? ' (suele tardar ' + durTxt(it.esperado) + ')' : ''}">${est[it.estado]} ${AL(it.code)}${it.seg != null && it.estado !== 'espera' ? ' ' + durTxt(it.seg) : ''}</span>`).join('');
 }
 
 async function boot() {
@@ -132,15 +167,16 @@ async function boot() {
   renderTabs();
   const first = S.sheets.find(s => s.sheet === 'Dimensionamiento') || S.sheets[0];
   await openSheet(first.sheet);
-  setInterval(pollJobs, 2500);
+  (function ciclo() { pollJobs().catch(() => { }).finally(() => setTimeout(ciclo, S.estado && (S.estado.recalculo.running || S.estado.auto_en != null) ? 1000 : 2500)); })();
 }
 async function pollJobs() {
   if (S.cambiandoProyecto) return;
   const wasRunning = S.estado && S.estado.recalculo.running;
   const e = await loadEstado();
   if (wasRunning && !e.recalculo.running) {
+    if (e.recalculo.cancelado) { toast(e.auto_en != null || e.recalculo.running ? 'Hubo más ediciones: se recalcula todo junto.' : 'Recálculo cancelado: los valores con ⟳ quedan sin recalcular.'); return; }
     if (e.recalculo.error) toast('Recalculo con error: ' + e.recalculo.error, true);
-    else toast('Recalculo terminado: los valores ya reflejan los cambios.');
+    else toast(`Recalculo terminado${e.recalculo.items && e.recalculo.items.length ? ' (' + e.recalculo.items.map(i => AL(i.code) + (i.seg ? ' ' + durTxt(i.seg) : '')).join(', ') + ')' : ''}: los valores ya reflejan los cambios.`);
     S.pend = null; S.pendOrigen = null;
     await refreshAll();
     if (!e.recalculo.error) mostrarImpacto();
@@ -452,6 +488,7 @@ async function commit(cambios, label = '') {
     const r = await api('/api/editar', { method: 'POST', body: JSON.stringify({ sheet: S.sheet, label, cambios }) });
     if (!r.entrada) { toast('Sin cambios (el contenido ya era ese).'); return; }
     S.deshacer.push(r.entrada); if (S.deshacer.length > 100) S.deshacer.shift();
+    S.rehacer = [];                                   // como Excel: una edición nueva borra lo que se podía rehacer
     const n = r.entrada.cells.length;
     toast(`✎ ${n} celda${n > 1 ? 's' : ''} actualizada${n > 1 ? 's' : ''} en ${ALS(new Set(r.entrada.cells.map(c => c.code)))}`);
     await afterEdit();
@@ -538,6 +575,7 @@ $('#grid').addEventListener('keydown', ev => {
   if (ctrl && (k === 'x' || k === 'X')) { ev.preventDefault(); return copySel(true); }
   if (ctrl && (k === 'c' || k === 'C')) { ev.preventDefault(); return copySel(); }
   if (k === 'Escape' && S.clip) { S.clip = null; renderGrid(); return; }
+  if (ctrl && (k === 'y' || k === 'Y' || (sh && (k === 'z' || k === 'Z')))) { ev.preventDefault(); return rehacerUltimo(); }
   if (ctrl && (k === 'z' || k === 'Z')) { ev.preventDefault(); return deshacerUltimo(); }
   if (ctrl && k === '`') { ev.preventDefault(); $('#optFormulas').click(); return; }
   if (!ctrl && !ev.altKey && k.length === 1) { const f = $('#fx'); f.value = ''; f.focus(); }
@@ -553,7 +591,7 @@ $('#grid').addEventListener('keydown', ev => {
    - Pegado especial (Ctrl+Alt+V o clic derecho): solo valores, transponer, saltar blancos y operaciones
      (sumar, restar, multiplicar, dividir) sobre lo que ya hay en el destino.
    - Ctrl+Z deshace la última edición hecha en esta sesión. */
-S.clip = null; S.deshacer = [];
+S.clip = null; S.deshacer = []; S.rehacer = [];
 function copySel(cortar = false) {
   const [ra, rb, ca, cb] = selRange(); const lines = [], celdas = [];
   const ia = idxOf(S.active);
@@ -717,7 +755,7 @@ function menuGrilla(ev) {
   const m = $('#ctxMenu');
   m.innerHTML = `<button data-a="cortar">✂ Cortar <kbd>Ctrl+X</kbd></button><button data-a="copiar">⧉ Copiar <kbd>Ctrl+C</kbd></button>
     <button data-a="pegar">📋 Pegar <kbd>Ctrl+V</kbd></button><button data-a="especial">📋 Pegado especial… <kbd>Ctrl+Alt+V</kbd></button>
-    <hr><button data-a="vaciar">Vaciar <kbd>Supr</kbd></button><button data-a="deshacer">↶ Deshacer <kbd>Ctrl+Z</kbd></button>`;
+    <hr><button data-a="vaciar">Vaciar <kbd>Supr</kbd></button><button data-a="deshacer"${S.deshacer.length ? '' : ' disabled'}>↶ Deshacer <kbd>Ctrl+Z</kbd></button><button data-a="rehacer"${S.rehacer.length ? '' : ' disabled'}>↷ Rehacer <kbd>Ctrl+Y</kbd></button>`;
   m.style.left = Math.min(ev.clientX, innerWidth - 240) + 'px'; m.style.top = Math.min(ev.clientY, innerHeight - 230) + 'px';
   m.hidden = false;
   m.onclick = async e => {
@@ -728,6 +766,7 @@ function menuGrilla(ev) {
     else if (a === 'especial') dialogoPegadoEspecial();
     else if (a === 'vaciar') $('#grid').dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
     else if (a === 'deshacer') deshacerUltimo();
+    else if (a === 'rehacer') rehacerUltimo();
   };
 }
 document.addEventListener('click', e => { if (!e.target.closest('#ctxMenu')) $('#ctxMenu').hidden = true; });
@@ -742,9 +781,20 @@ async function deshacerUltimo() {
   if (!e) return toast('No hay ediciones de esta sesión para deshacer (el Registro tiene todas).');
   try {
     await api(`/api/registro/${e.id}/revertir`, { method: 'POST' });
-    toast(`↶ Deshecho: ${e.label || e.id} (${e.cells.length} celda${e.cells.length > 1 ? 's' : ''})`);
+    S.rehacer.push(e);
+    toast(`↶ Deshecho: ${e.label || e.id} (${e.cells.length} celda${e.cells.length > 1 ? 's' : ''}) · Ctrl+Y para rehacer`);
     await afterEdit();
-  } catch (err) { toast(err.message, true); }
+  } catch (err) { S.deshacer.push(e); toast(err.message, true); }
+}
+async function rehacerUltimo() {
+  const e = S.rehacer.pop();
+  if (!e) return toast('No hay nada que rehacer.');
+  try {
+    const r = await api('/api/registro/rehacer', { method: 'POST', body: JSON.stringify({ entrada: e }) });
+    S.deshacer.push(r.entrada);
+    toast(`↷ Rehecho: ${e.label || e.id} (${e.cells.length} celda${e.cells.length > 1 ? 's' : ''})`);
+    await afterEdit();
+  } catch (err) { S.rehacer = []; toast(err.message, true); }
 }
 function jumpDiff(dir) {
   if (!S.diffCells.length) return toast('Esta hoja no tiene diferencias entre MdC.');

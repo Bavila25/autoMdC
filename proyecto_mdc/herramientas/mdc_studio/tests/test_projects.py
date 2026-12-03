@@ -197,3 +197,24 @@ class ValoresVigentesTests(unittest.TestCase):
             self.assertEqual(p['value'], antes['content'])        # constante: vale lo que dice el archivo
             os.utime(orig, None)                                   # el original cambia después (Excel, releer, subir)
             self.assertIsNone(w.recalc_vigente(code))
+
+    def test_rehacer(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / 'originales').mkdir()
+            os.symlink(BLQ[0], root / 'originales' / os.path.basename(BLQ[0]))
+            w = Workspace(str(root))
+            w.start_index()
+            esperar(w)
+            code = w.mdcs[0]['code']
+            e = w.edit('PRICING', [{'code': code, 'addr': 'H301', 'content': 5}])
+            w.revert(e['id'])
+            self.assertIsNone(w.contenido_actual(code, 'PRICING', 'H301'))
+            w.rehacer(e)
+            self.assertEqual(w.contenido_actual(code, 'PRICING', 'H301'), 5)
+            with self.assertRaises(ValueError):                   # ya aplicada
+                w.rehacer(e)
+            w.revert(e['id'])
+            w.edit('PRICING', [{'code': code, 'addr': 'H301', 'content': 9}])
+            with self.assertRaises(ValueError):                   # la celda cambió después de deshacer
+                w.rehacer(e)
