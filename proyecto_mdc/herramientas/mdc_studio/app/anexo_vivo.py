@@ -62,7 +62,7 @@ class AnexoVivo:
         ws = self.ws
         v = ws.latest_recalc()
         inc = set(v['entries']) if v else set()
-        pend = [(s, a) for (c, s, a), (_, eid) in ws.overlay.items() if c == code and eid not in inc]
+        pend = [(s, a) for (c, s, a), (_, eid) in ws.overlay.items() if c == code and eid not in inc and ws.es_pendiente(c, s, a, eid)]
         if code in ws.codigos_pendientes() and not pend:
             pend = [('?', '?')]                       # cambios deshechos sin recalcular
         if not pend:

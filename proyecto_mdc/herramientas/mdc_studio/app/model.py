@@ -154,6 +154,9 @@ class Workspace:
         self.matrix = {}         # (a,b) -> n celdas distintas
         self._unified = OrderedDict()
         self._raw_mem = OrderedDict()
+        self._grafo = None
+        self._inertes = set()       # (code, hoja, celda, entrada): ediciones de las que no depende ninguna fórmula
+        self._chequeadas = set()    # ya clasificadas (inertes o no)
         self.journal = self._load_json('journal.json', [])
         if any(c['code'] == 'IND_MG25' for e in self.journal for c in e['cells']):
             for e in self.journal:
@@ -347,6 +350,53 @@ class Workspace:
     @property
     def ready(self):
         return bool(self.meta) and not self.index_job.running
+
+    # ------------------------------------------------------------------ ediciones sin efecto en el cálculo
+    def grafo(self):
+        """Grafo de dependencias compartido (vista «Lo ligado» y detección de ediciones inertes)."""
+        if self._grafo is None:
+            from .dependencias import Grafo
+            self._grafo = Grafo(self)
+        return self._grafo
+
+    def _rangos_nombres(self, code):
+        """[(hoja, c0, r0, c1, r1)] de los nombres definidos del MdC (INDIRECT puede llegar a cualquiera)."""
+        k = ('rangos_nombres', code)
+        if k not in self._raw_mem:
+            from .condicional import nombres_libro
+            from .dependencias import referencias
+            out = []
+            for t in nombres_libro(self.by_code(code)['path']).values():
+                if '!' in t and not t.startswith('#'):
+                    out += referencias('=' + t, '')
+            self._raw_mem[k] = out
+        return self._raw_mem[k]
+
+    def es_pendiente(self, code, sheet, addr, eid):
+        """¿Esta edición necesita recálculo? No, si se comprobó que ninguna fórmula depende de ella."""
+        return (code, sheet, addr, eid) not in self._inertes
+
+    def clasificar_inertes(self):
+        """Marca como inertes las ediciones con valor (no fórmula) de las que no depende ninguna fórmula ni nombre
+        definido: un comentario, una etiqueta, una nota. No piden recálculo. Conservador: ante la duda, se recalcula."""
+        from openpyxl.utils import column_index_from_string as ci
+        for (c, s, a), (content, eid) in list(self.overlay.items()):
+            k = (c, s, a, eid)
+            if k in self._chequeadas or c not in self.codes:
+                continue
+            self._chequeadas.add(k)
+            if is_formula(content):
+                continue                                   # su propio valor hay que calcularlo
+            try:
+                if self.grafo().dependientes(c, s, [a], limite=1)['total']:
+                    continue
+                col, fila = re.fullmatch(r'([A-Z]+)(\d+)', a).groups()
+                cc, ff = ci(col), int(fila)
+                if any(h == s and c0 <= cc <= c1 and r0 <= ff <= r1 for (h, c0, r0, c1, r1) in self._rangos_nombres(c)):
+                    continue
+            except Exception:                              # noqa: BLE001 (ante la duda, recalcular)
+                continue
+            self._inertes.add(k)
 
     # ------------------------------------------------------------------ registro de cambios (overlay)
     def _rebuild_overlay(self):
@@ -776,21 +826,21 @@ class Workspace:
         """changes: lista de {addr, code, content}. Devuelve la entrada del registro."""
         with self.lock:
             cells = []
-            present = set(self.meta.get(sheet, {}).get('present', []))
             for ch in changes:
                 code, addr = ch['code'], ch['addr'].upper()
-                if code not in present:
+                hoja = ch.get('sheet') or sheet                # cortar/pegar entre hojas: una sola entrada
+                if code not in self.meta.get(hoja, {}).get('present', []):
                     continue
                 if not re.fullmatch(r'[A-Z]{1,3}\d+', addr):
                     raise ValueError(f'Celda inválida: {addr}')
-                cur = self.overlay.get((code, sheet, addr))
-                before = cur[0] if cur else self.original_content(code, sheet, addr)
+                cur = self.overlay.get((code, hoja, addr))
+                before = cur[0] if cur else self.original_content(code, hoja, addr)
                 if isinstance(before, dict):
                     raise ValueError(f'{addr} es parte de una fórmula matricial; edítela en Excel.')
                 after = ch['content']
                 if canon(before) == canon(after) and is_formula(before) == is_formula(after):
                     continue
-                cells.append({'code': code, 'sheet': sheet, 'addr': addr, 'before': before, 'after': after})
+                cells.append({'code': code, 'sheet': hoja, 'addr': addr, 'before': before, 'after': after})
             if not cells:
                 return None
             entry = {'id': uuid.uuid4().hex[:8], 'ts': now_iso(), 'label': label, 'cells': cells}
@@ -798,6 +848,10 @@ class Workspace:
             self._save_json('journal.json', self.journal)
             self._rebuild_overlay()
             return entry
+
+    def contenido_actual(self, code, sheet, addr):
+        cur = self.overlay.get((code, sheet, addr.upper()))
+        return cur[0] if cur else self.original_content(code, sheet, addr.upper())
 
     def revert(self, entry_id):
         with self.lock:
@@ -946,7 +1000,7 @@ class Workspace:
         """Por MdC, las entradas del registro que lo afectan: si cambia, ese MdC necesita recalcularse."""
         f = {c: set() for c in self.codes}
         for (c, s, a), (_, eid) in self.overlay.items():
-            if c in f:
+            if c in f and (c, s, a, eid) not in self._inertes:
                 f[c].add(eid)
         return {c: sorted(v) for c, v in f.items()}
 
@@ -1058,8 +1112,13 @@ class Workspace:
                 prof_url = 'file:///' + prof.replace('\\', '/').lstrip('/')
                 sub = os.path.join(outdir, code)
                 os.makedirs(sub, exist_ok=True)
+                entrada = path                            # copia compatible: 'Hoja'!#REF! -> #REF! (como Excel)
+                os.makedirs(os.path.join(prof, 'entrada'), exist_ok=True)
+                comp = os.path.join(prof, 'entrada', os.path.basename(path))
+                if xlsx_io.compat_libreoffice(path, comp):
+                    entrada = comp
                 subprocess.run([soffice, f'-env:UserInstallation={prof_url}', '--headless', '--norestore',
-                                '--convert-to', 'xlsx', '--outdir', sub, path],
+                                '--convert-to', 'xlsx', '--outdir', sub, entrada],
                                check=True, timeout=1800, capture_output=True)
                 out = os.path.join(sub, os.path.basename(path))
                 self._store_values(out)

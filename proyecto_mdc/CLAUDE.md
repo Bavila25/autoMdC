@@ -5,6 +5,7 @@ Modelos de Costos (MdC) en Excel para la licitación BBVA Perú: 6 escenarios qu
 Objetivo de largo plazo: una app que edite los MdC como uno solo, simule parámetros (margen, horas, IPC, IA) y genere el Anexo 7 con trazabilidad RFP → Servicio → Rol → FTE → Costo → Precio → Oferta.
 
 ## Lee en este orden
+0. `BRIEF_IA_MdC_BBVA.md`: resumen para la IA del trabajo manual, objetivos y catálogo de ediciones con su efecto en cadena.
 1. `ESTADO_2026-12-02.md`: **estado vigente (Ver2.0)**. Manda sobre los otros dos.
 2. `OBJETIVO_App_MdC_BBVA.md`: qué app buscamos, procesos P1–P10 y reglas técnicas. Sus cifras de aceptación son de la Ver1.0.
 3. `CONTEXTO_MdC_BBVA_Peru.md`: referencia técnica detallada (arquitectura del MdC, celdas clave, simulador, MdC único). Es de la Ver1.0.
