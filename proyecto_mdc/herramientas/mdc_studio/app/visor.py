@@ -19,6 +19,10 @@ from . import xlsx_io
 from .model import is_formula, parse_input
 
 EDIT_JSON = 'anexo_ediciones.json'
+CADENA_JSON = 'anexo_cadena.json'        # fees que la app rehízo por un deflactor editado (no se fijan)
+MANUAL_JSON = 'anexo_manual.json'        # celdas del Anexo fijadas a mano: la actualización por bloque no las pisa
+HOJAS_PRECIO = {'02_Servicios', '03_Bloques', '04_Combinaciones', '05_Integral'}
+CADENA = (('I', 'J'), ('K', 'L'), ('M', 'N'), ('O', 'P'))   # fee siguiente = fee anterior × (1 − deflactor)
 
 
 def _ts():
@@ -78,6 +82,7 @@ class Visor:
         if sheet not in d:
             raise ValueError('Hoja no encontrada')
         ed = self._ediciones().get(os.path.basename(path), {}).get(sheet, {}) if fid.startswith('mdc:') else {}
+        man = self.manuales(os.path.basename(path)).get(sheet, {}) if fid.startswith('mdc:') else {}
         out = []
         cells = dict(d[sheet]['cells'])
         for a, content in ed.items():
@@ -91,7 +96,7 @@ class Visor:
                     value = content
                 shown = content['array'] if isinstance(content, dict) else content
                 out.append([r, c, shown, value, (1 if editado else 0) | (2 if is_formula(content) else 0)
-                            | (4 if editado and is_formula(content) else 0)])
+                            | (4 if editado and is_formula(content) else 0) | (8 if a in man else 0)])
         return out
 
     def formato(self, fid, sheet):
@@ -139,14 +144,53 @@ class Visor:
             hoja.pop(addr, None)
         else:
             hoja[addr] = content
+        cadena = self._cadena(d, sheet, addr, hoja)
+        der = self.ws._load_json(CADENA_JSON, {}) or {}          # fees rehechos (no se fijan: los escribió la app)
+        dh = set(der.setdefault(os.path.basename(path), {}).get(sheet, [])) - {addr}
+        dh |= set(cadena)
+        der[os.path.basename(path)][sheet] = sorted(dh & set(hoja))
+        self.ws._save_json(CADENA_JSON, der)
         self.ws._save_json(EDIT_JSON, ed)
-        return {'ok': True, 'ediciones': sum(len(v) for v in ed.get(os.path.basename(path), {}).values())}
+        return {'ok': True, 'ediciones': sum(len(v) for v in ed.get(os.path.basename(path), {}).values()), 'cadena': cadena}
+
+    @staticmethod
+    def _cadena(d, sheet, addr, hoja_ed):
+        """Si se editó el Fee A1 (H) o un deflactor (I, K, M, O) de una línea de precios, rehace los fees siguientes
+        (J = H·(1−I), L = J·(1−K), N = L·(1−M), P = N·(1−O)); en el Anexo son valores y no se recalculan solos."""
+        import re
+        m = re.fullmatch(r'([A-Z]+)(\d+)', addr)
+        if sheet not in HOJAS_PRECIO or not m or m.group(1) not in 'HIKMO' or not (8 <= int(m.group(2)) <= 77):
+            return []
+        r = m.group(2)
+        cells = d[sheet]['cells']
+        val = lambda c: hoja_ed[c] if c in hoja_ed else (cells.get(c) or [None, None])[1]
+        num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+        fee = val(f'H{r}')
+        if not num(fee):
+            return []
+        hechos = []
+        for dcol, fcol in CADENA:
+            dv, fc = val(f'{dcol}{r}'), f'{fcol}{r}'
+            if not num(dv) or is_formula((cells.get(fc) or [None])[0]):
+                break
+            fee = fee * (1 - dv)
+            if not num(val(fc)) or abs(val(fc) - fee) > 1e-9 * max(1, abs(fee)):
+                hoja_ed[fc] = fee
+                hechos.append(fc)
+        return hechos
+
+    def manuales(self, nombre=None):
+        m = self.ws._load_json(MANUAL_JSON, {}) or {}
+        return m.get(nombre, {}) if nombre else m
 
     def descartar(self, fid):
         path = self.ruta(fid)
         ed = self._ediciones()
         ed.pop(os.path.basename(path), None)
         self.ws._save_json(EDIT_JSON, ed)
+        der = self.ws._load_json(CADENA_JSON, {}) or {}
+        der.pop(os.path.basename(path), None)
+        self.ws._save_json(CADENA_JSON, der)
         return {'ok': True}
 
     def guardar(self, fid, reemplazar=False):
@@ -164,6 +208,12 @@ class Visor:
         xlsx_io.write_package(path, dst, {s: dict(v) for s, v in ed.items() if v}, translated)
         res = {'ok': True, 'salida': dst, 'celdas': sum(len(v) for v in ed.values()), 'reemplazado': False}
         if reemplazar:
+            man = self.ws._load_json(MANUAL_JSON, {}) or {}       # quedan fijadas a mano las que escribió el usuario
+            der = (self.ws._load_json(CADENA_JSON, {}) or {}).get(nombre, {})
+            for s_, celdas in ed.items():
+                man.setdefault(nombre, {}).setdefault(s_, {}).update(
+                    {a: (None if isinstance(v, dict) else v) for a, v in celdas.items() if a not in der.get(s_, [])})
+            self.ws._save_json(MANUAL_JSON, man)
             lote = _ts()
             rdir = os.path.join(self.ws.orig_dir, AR.RETIRADOS, lote)
             os.makedirs(rdir, exist_ok=True)
@@ -173,6 +223,9 @@ class Visor:
         todas = self._ediciones()
         todas.pop(nombre, None)
         self.ws._save_json(EDIT_JSON, todas)
+        der = self.ws._load_json(CADENA_JSON, {}) or {}
+        der.pop(nombre, None)
+        self.ws._save_json(CADENA_JSON, der)
         return res
 
 

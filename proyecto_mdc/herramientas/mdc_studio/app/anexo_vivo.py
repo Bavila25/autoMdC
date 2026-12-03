@@ -80,7 +80,7 @@ class AnexoVivo:
         bloques = []
         for code, (_p, hoja, r0, r1) in GA.MDC.items():
             b = {'code': code, 'alias': ALIAS[code], 'hoja': hoja, 'filas': f'{r0}-{r1}', 'celdas': 0, 'lineas': [],
-                 'situacion': None, 'pendientes': 0, 'error': None}
+                 'situacion': None, 'pendientes': 0, 'error': None, 'manuales': self._n_manuales(code)}
             if code not in ws.codes:
                 b['error'] = 'falta el MdC'
                 bloques.append(b)
@@ -102,19 +102,58 @@ class AnexoVivo:
         return {'anexo': os.path.basename(path), 'fecha': datetime.datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec='seconds'),
                 'bloques': bloques, 'historial': (ws._load_json('anexo_historial.json', []) or [])[-10:][::-1]}
 
+    def _manuales(self):
+        return (self.ws._load_json('anexo_manual.json', {}) or {}).get(os.path.basename(self.ruta()), {})
+
+    def _n_manuales(self, code):
+        _p, hoja, r0, r1 = GA.MDC[code]
+        man = self._manuales()
+        n = sum(1 for a in man.get(hoja, {}) if a[0] in COLS and r0 <= int(a[1:]) <= r1)
+        if code == 'IND':
+            n += len(man.get('08_Dotacion', {}))
+        return n
+
+    def liberar(self, code):
+        """Las celdas fijadas a mano de ese bloque vuelven a salir del MdC en la próxima actualización."""
+        _p, hoja, r0, r1 = GA.MDC[code]
+        todo = self.ws._load_json('anexo_manual.json', {}) or {}
+        man = todo.get(os.path.basename(self.ruta()), {})
+        antes = sum(len(v) for v in man.values())
+        man[hoja] = {a: v for a, v in man.get(hoja, {}).items() if not (a[0] in COLS and r0 <= int(a[1:]) <= r1)}
+        if code == 'IND':
+            man.pop('08_Dotacion', None)
+        self.ws._save_json('anexo_manual.json', todo)
+        return {'ok': True, 'liberadas': antes - sum(len(v) for v in man.values())}
+
     def _diferencias(self, code, hoja, r0, r1, wv, wf):
-        """[(hoja, celda, valor en el Anexo, valor vigente)] del bloque; texto si las filas no calzan."""
+        """[(hoja, celda, valor en el Anexo, valor vigente)] del bloque; texto si las filas no calzan.
+        Las celdas fijadas a mano no se cuentan (la actualización no las pisa)."""
         out = []
+        man = self._manuales()
         for r in range(r0, r1 + 1):
             a_id, d_id = wv[hoja][f'A{r}'].value, wv[hoja][f'D{r}'].value
             m_a, m_d = self._vigente(code, hoja, f'A{r}'), self._vigente(code, hoja, f'D{r}')
             if (a_id, d_id) != (m_a, m_d):
                 return f'fila {r}: el Anexo tiene {a_id}/{d_id} y el MdC {m_a}/{m_d}'
+            fij = man.get(hoja, {})
+            efectivo, rehacer = {}, False                      # valores que debe tener la fila
             for col in COLS:
                 cel = f'{col}{r}'
+                if cel in fij:
+                    efectivo[col] = fij[cel]
+                    rehacer = rehacer or col in 'HIKMO'
+                elif rehacer and col in 'JLNP':               # aguas abajo de un fee/deflactor fijado: se rehace
+                    prev, dfl = efectivo.get(chr(ord(col) - 2)), efectivo.get(chr(ord(col) - 1))
+                    efectivo[col] = prev * (1 - dfl) if _num(prev) and _num(dfl) else self._vigente(code, hoja, cel)
+                else:
+                    efectivo[col] = self._vigente(code, hoja, cel)
+            for col in COLS:
+                cel = f'{col}{r}'
+                if cel in fij:
+                    continue                                   # fijada a mano
                 if isinstance(wf[hoja][cel].value, str) and str(wf[hoja][cel].value).startswith('='):
                     continue                                   # el Anexo tiene fórmula: no se pisa
-                nuevo = self._vigente(code, hoja, cel)
+                nuevo = efectivo[col]
                 if nuevo is None or not _num(nuevo):
                     continue
                 antes = wv[hoja][cel].value
@@ -125,7 +164,7 @@ class AnexoVivo:
             fte = {self._vigente('IND', '02_Servicios', f'D{r}'): self._vigente('IND', '02_Servicios', f'G{r}') for r in range(8, 43)}
             for r in range(8, dot.max_row + 1):
                 rid = dot[f'A{r}'].value
-                if not rid or dot[f'F{r}'].value is not None:
+                if not rid or dot[f'F{r}'].value is not None or f'G{r}' in man.get('08_Dotacion', {}):
                     continue
                 m, g = fte.get(rid), dot[f'G{r}'].value
                 if _num(m) and (not _num(g) or abs(round(m, 6) - g) > 1e-6):

@@ -187,6 +187,15 @@ async def anexo_vivo_actualizar(req: Request):
         raise HTTPException(400, str(err))
 
 
+@app.post('/api/anexo-vivo/liberar')
+async def anexo_vivo_liberar(req: Request):
+    b = await _body(req)
+    try:
+        return AnexoVivo(need_ready()).liberar(b.get('code'))
+    except (ValueError, KeyError) as err:
+        raise HTTPException(400, str(err))
+
+
 @app.post('/api/anexo-vivo/auto')
 async def anexo_vivo_auto(req: Request):
     w = ws()

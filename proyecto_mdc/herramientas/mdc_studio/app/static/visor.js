@@ -10,6 +10,7 @@ const P2R = 22, P2BR = 60, P2BC = 26;
 
 function p2Toggle(on) {
   P2.on = on ?? !P2.on;
+  if (!P2.on && P2.ancho) { P2.ancho = false; $('#grid').hidden = false; }
   $('#pane2').hidden = !P2.on;
   $('#insp').hidden = P2.on;
   $('#btnPane2').classList.toggle('on', P2.on);
@@ -18,12 +19,12 @@ function p2Toggle(on) {
   setTimeout(() => { renderGrid(); if (P2.on) p2Render(); }, 30);
 }
 
-async function p2Init() {
+async function p2Init(hoja) {
   try { P2.libros = (await api('/api/visor/libros')).libros; } catch (e) { P2.libros = []; }
   const otros = S.codes.filter(c => c !== S.active);
   if (!P2.libro) P2.libro = otros.length ? 'code:' + otros[0] : (P2.libros[0] ? 'lib:' + P2.libros[0].id : null);
   p2Head();
-  if (P2.libro) await p2Abrir(P2.libro, P2.sync && P2.libro.startsWith('code:') ? S.sheet : null);
+  if (P2.libro) await p2Abrir(P2.libro, hoja || (P2.sync && P2.libro.startsWith('code:') ? S.sheet : null));
 }
 
 function p2Head() {
@@ -36,16 +37,18 @@ function p2Head() {
     ${P2.tipo === 'code' ? `<label class="tog" title="Abre la misma hoja y se desplaza junto con la izquierda"><input type="checkbox" id="p2sync" ${P2.sync ? 'checked' : ''}> Seguir a la izquierda</label>` : ''}
     <label class="tog"><input type="checkbox" id="p2form" ${P2.formulas ? 'checked' : ''}> Fórmulas</label>
     <span class="ln-sp"></span>
-    ${lib && lib.editable ? `<span class="hint" id="p2ned">${lib.ediciones ? `✎ ${lib.ediciones} celda(s) editada(s)` : 'Editable: Enter guarda la celda'}</span>
-      <button class="mini primary" id="p2guardar" ${lib.ediciones ? '' : 'disabled'} title="Escribe una copia con las ediciones (salida/anexo_editado_…)">Guardar copia</button>
-      <button class="mini" id="p2base" ${lib.ediciones ? '' : 'disabled'} title="La copia pasa a ser el Anexo base del proyecto; el anterior va a _retirados">Guardar como Anexo base</button>
+    ${lib && lib.editable ? `<span class="hint" id="p2ned" title="Escriba sobre una celda (o Enter / F2), Enter confirma, Supr borra. Si cambia el Fee A1 o un deflactor (H, I, K, M, O) se rehacen los fees siguientes.">${lib.ediciones ? `✎ ${lib.ediciones} celda(s) sin guardar` : '✎ Editable como en Excel'}</span>
+      <button class="mini primary" id="p2base" ${lib.ediciones ? '' : 'disabled'} title="Escribe las ediciones en el Anexo del proyecto (el anterior queda en _retirados). Las celdas quedan fijadas a mano: la actualización por bloque no las pisa.">Guardar en el Anexo del proyecto</button>
+      <button class="mini" id="p2guardar" ${lib.ediciones ? '' : 'disabled'} title="Escribe una copia aparte (salida/anexo_editado_…) sin tocar el Anexo del proyecto">Guardar como copia</button>
       <button class="mini" id="p2desc" ${lib.ediciones ? '' : 'disabled'}>Descartar</button>` : ''}
+    <button class="mini${P2.ancho ? ' on' : ''}" id="p2ancho" title="Usa todo el ancho para este libro (oculta la grilla de la izquierda)">${P2.ancho ? '⤡ Reducir' : '⤢ Ampliar'}</button>
     <button class="mini" id="p2excel" title="Abre el archivo en el Excel de este equipo">Abrir en Excel</button>
     <button class="mini" id="p2dl">⬇</button>`;
   $('#p2libro').onchange = e => p2Abrir(e.target.value, null);
   $('#p2hoja').onchange = e => p2Hoja(e.target.value);
   if ($('#p2sync')) $('#p2sync').onchange = e => { P2.sync = e.target.checked; if (P2.sync) p2Seguir(); };
   $('#p2form').onchange = e => { P2.formulas = e.target.checked; p2Render(); };
+  $('#p2ancho').onclick = () => p2Ancho(!P2.ancho);
   $('#p2excel').onclick = async () => {
     try { const r = await api('/api/abrir-excel', { method: 'POST', body: JSON.stringify({ id: p2Id() }) }); toast(r.mensaje + '. Al guardar en Excel, use «Releer archivos» en Archivos.'); }
     catch (e) { toast(e.message, true); }
@@ -53,17 +56,34 @@ function p2Head() {
   $('#p2dl').onclick = () => { const id = p2Id(); const [t, f] = [id.split(':')[0], id.slice(4)]; download('/api/archivos/descargar?file=' + encodeURIComponent(f) + (t === 'cmp' ? '&comparar=1' : '')); };
   if ($('#p2guardar')) {
     const guardar = async reemplazar => {
-      if (reemplazar && !confirm('La copia con las ediciones pasa a ser el Anexo base del proyecto. El Anexo actual se mueve a _retirados (no se borra). ¿Continuar?')) return;
+      if (reemplazar && !confirm('Se escriben las ediciones en el Anexo del proyecto. La versión anterior queda en originales/_retirados (no se borra) y estas celdas quedan fijadas a mano: la actualización por bloque no las pisa (se pueden «Liberar» en la vista Anexo 7). ¿Continuar?')) return;
       try {
         const r = await api('/api/visor/guardar', { method: 'POST', body: JSON.stringify({ id: p2Id(), reemplazar }) });
-        toast(`Anexo guardado (${r.celdas} celdas)${r.reemplazado ? ' y ahora es el Anexo base' : ': ' + r.salida.split(/[\\/]/).slice(-2).join('/')}`);
-        await p2Init();
+        toast(r.reemplazado ? `Anexo del proyecto guardado: ${r.celdas} celda(s), fijadas a mano` : `Copia guardada (${r.celdas} celdas): ${r.salida.split(/[\\/]/).slice(-2).join('/')}`);
+        await p2Init(P2.sheet);
       } catch (e) { toast(e.message, true); }
     };
     $('#p2guardar').onclick = () => guardar(false);
     $('#p2base').onclick = () => guardar(true);
-    $('#p2desc').onclick = async () => { if (!confirm('Descartar todas las ediciones del Anexo hechas aquí?')) return; await api('/api/visor/descartar', { method: 'POST', body: JSON.stringify({ id: p2Id() }) }); await p2Init(); };
+    $('#p2desc').onclick = async () => { if (!confirm('Descartar todas las ediciones del Anexo hechas aquí?')) return; await api('/api/visor/descartar', { method: 'POST', body: JSON.stringify({ id: p2Id() }) }); await p2Init(P2.sheet); };
   }
+}
+async function p2Editar(texto) {
+  const r = await api('/api/visor/editar', { method: 'POST', body: JSON.stringify({ id: P2.libro.slice(4), sheet: P2.sheet, addr: P2.sel, texto }) });
+  const lib = p2LibroActual(); if (lib) lib.ediciones = r.ediciones;
+  P2.blocks.clear(); p2Head(); p2Render();
+  if (r.cadena && r.cadena.length) toast(`Fees rehechos con el deflactor: ${r.cadena.join(', ')}`);
+  return r;
+}
+function p2Visible() {
+  const b = $('#p2body'), [c, r] = splitAddr(P2.sel), y = (r - 1) * P2R, x0 = P2.colX[c - 1] || 0, x1 = P2.colX[c] || x0;
+  if (y < b.scrollTop) b.scrollTop = y; else if (y + P2R > b.scrollTop + b.clientHeight) b.scrollTop = y + P2R - b.clientHeight;
+  if (x0 < b.scrollLeft) b.scrollLeft = x0; else if (x1 > b.scrollLeft + b.clientWidth) b.scrollLeft = x1 - b.clientWidth;
+}
+function p2Ancho(on) {
+  P2.ancho = on;
+  $('#grid').hidden = on;
+  p2Head(); setTimeout(() => { if (!on) renderGrid(); p2Render(); }, 30);
 }
 const p2LibroActual = () => P2.tipo === 'lib' ? P2.libros.find(l => 'lib:' + l.id === P2.libro) : null;
 const p2Id = () => P2.tipo === 'code' ? 'mdc:' + (S.mdcs.find(m => m.code === P2.code) || {}).file : P2.libro.slice(4);
@@ -151,6 +171,7 @@ function p2Render() {
         const shown = x[2], val = x[3], fl = x[4];
         txt = P2.formulas && fl & 2 ? shown : (fl & 4 ? '⟳ ' + shown : (val ?? (fl & 2 ? '' : shown)));
         if (fl & 1) cls += ' e';
+        if (fl & 8) cls += ' man';
       }
       if (typeof txt === 'number') cls += ' n';
       const addr = colName(c) + r;
@@ -238,11 +259,31 @@ async function p2Anotar(cuerpo) {
     if (ev.key !== 'Enter' || $('#p2fx').readOnly || !P2.sel) return;
     ev.preventDefault();
     try {
-      const r = await api('/api/visor/editar', { method: 'POST', body: JSON.stringify({ id: P2.libro.slice(4), sheet: P2.sheet, addr: P2.sel, texto: $('#p2fx').value }) });
-      const lib = p2LibroActual(); if (lib) lib.ediciones = r.ediciones;
-      P2.blocks.clear(); p2Head(); p2Render();
+      await p2Editar($('#p2fx').value);
       const [c, rr] = splitAddr(P2.sel); P2.sel = colName(c) + (rr + 1); setTimeout(p2Fx, 300);
+      $('#p2body').focus();
     } catch (e) { toast(e.message, true); }
+  });
+  // teclado como en Excel sobre la grilla de la derecha
+  body.tabIndex = 0;
+  body.addEventListener('mousedown', () => setTimeout(() => body.focus({ preventScroll: true }), 0));
+  body.addEventListener('keydown', async ev => {
+    if (!P2.sel || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const mv = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], Tab: [ev.shiftKey ? -1 : 1, 0] }[ev.key];
+    const fx = $('#p2fx');
+    if (mv) {
+      ev.preventDefault(); ev.stopPropagation();
+      const [c, r] = splitAddr(P2.sel);
+      P2.sel = colName(Math.max(1, c + mv[0])) + Math.max(1, r + mv[1]);
+      p2Fx(); p2Render(); p2Visible();
+    } else if ((ev.key === 'Enter' || ev.key === 'F2') && !fx.readOnly) {
+      ev.preventDefault(); ev.stopPropagation(); fx.focus(); fx.setSelectionRange(fx.value.length, fx.value.length);
+    } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && !fx.readOnly) {
+      ev.preventDefault(); ev.stopPropagation();
+      try { await p2Editar(''); p2Fx(); } catch (e) { toast(e.message, true); }
+    } else if (ev.key.length === 1 && !fx.readOnly) {
+      ev.preventDefault(); ev.stopPropagation(); fx.value = ev.key; fx.focus();
+    }
   });
   $('#btnPane2').onclick = () => p2Toggle();
   // seguir a la izquierda: misma hoja y mismo desplazamiento

@@ -435,22 +435,25 @@ function anexoVivoHtml(av) {
     : b.situacion === 'pendiente' ? badge(`${b.pendientes} cambio(s) sin recalcular`, 'ambar')
     : b.celdas ? badge(`${b.celdas} celdas por actualizar`, 'azul') + (b.situacion === 'simulado' ? ' ' + badge('margen: precio exacto', 'verde') : '')
     : badge('al día', 'verde');
+  const man = b => b.manuales ? ' ' + badge(`✋ ${b.manuales} fijada(s) a mano`, 'ambar') + ` <button class="mini" data-avlib="${b.code}" title="Esas celdas vuelven a salir del MdC en la próxima actualización">Liberar</button>` : '';
   const porAct = av.bloques.filter(b => b.celdas && !b.error && b.situacion !== 'pendiente');
   const pend = av.bloques.filter(b => b.situacion === 'pendiente');
   let h = `<div class="card span12 flujocard"><h2>Anexo del proyecto <span class="sub">${esc(av.anexo)} · modificado ${fechaCorta(av.fecha)} · cada bloque sale de su MdC</span></h2>
     <div class="acc"><button class="primary" id="avAct" ${porAct.length ? '' : 'disabled'}>Actualizar ${porAct.length ? porAct.map(b => esc(b.alias)).join(', ') : 'bloques cambiados'}</button>
       <label class="tog" title="Al cambiar un MdC, su bloque se actualiza solo en el Anexo del proyecto (al instante si es el margen; si no, al terminar el recálculo)"><input type="checkbox" id="avAuto" ${av.auto ? 'checked' : ''}> Mantener el Anexo al día solo</label>
+      <button id="avEdit" title="Abre el Anexo del proyecto a todo el ancho para editarlo como en Excel">✎ Editar el Anexo</button>
       <button class="mini" id="avVer">Ver el Anexo al lado</button><button class="mini" id="avExcel">Abrir en Excel</button></div>
     ${pend.length ? `<p class="hint">⚠ ${pend.map(b => esc(b.alias)).join(', ')}: tiene cambios que todavía no se recalculan. ${av.recalculador ? `Se recalcula con ${esc(av.recalculador)} (casilla «Recalcular al editar» o botón Recalcular) y después se actualiza su bloque.` : 'No hay LibreOffice ni Excel con pywin32 para recalcular aquí: abra el MdC en Excel, guárdelo y use «Releer archivos».'}</p>` : ''}
     <div class="scroll"><table class="t"><tr><th>Bloque</th><th>Hoja del Anexo</th><th>Filas</th><th>Estado</th><th style="text-align:left">Líneas que cambian (Fee A1)</th><th></th></tr>`;
   for (const b of av.bloques) {
     const top = b.lineas.slice(0, 3).map(l => `${esc(l[1])} ${fmt(l[2])} → <b>${fmt(l[3])}</b>${l[4] != null ? ` (${(l[4] > 0 ? '+' : '') + PCT.format(l[4])})` : ''}`).join(' · ');
-    h += `<tr><td><b>${esc(b.alias)}</b></td><td>${esc(b.hoja)}</td><td>${esc(b.filas)}</td><td>${sit(b)}</td>
+    h += `<tr><td><b>${esc(b.alias)}</b></td><td>${esc(b.hoja)}</td><td>${esc(b.filas)}</td><td>${sit(b)}${man(b)}</td>
       <td class="lab" style="text-align:left">${top}${b.lineas.length > 3 ? ` · y ${b.lineas.length - 3} más` : ''}</td>
       <td>${b.celdas && !b.error && b.situacion !== 'pendiente' ? `<button class="mini" data-avb="${b.code}">Actualizar</button>` : ''}</td></tr>`;
   }
   h += '</table></div>';
   if (av.historial && av.historial.length) h += `<p class="hint">Últimas actualizaciones: ${av.historial.slice(0, 5).map(x => `${esc(x.fecha)} · ${esc(x.bloques.map(c => AL(c)).join(', '))} (${x.celdas} celdas)`).join(' · ')}. El Anexo anterior queda en originales/_retirados/.</p>`;
+  h += '<p class="hint">Lo que edite a mano en el Anexo y guarde «en el Anexo del proyecto» queda fijado (borde morado): la actualización por bloque no lo pisa hasta que lo libere.</p>';
   h += '<p class="hint">Las fórmulas del Anexo (validación, 01_Cobertura) se recalculan al abrirlo en Excel.</p></div>';
   return h;
 }
@@ -467,5 +470,11 @@ function enlazarAnexoVivo(av) {
   document.querySelectorAll('[data-avb]').forEach(b => b.onclick = () => act([b.dataset.avb]));
   $('#avAuto').onchange = async ev => { await api('/api/anexo-vivo/auto', { method: 'POST', body: JSON.stringify({ activo: ev.target.checked }) }); toast(ev.target.checked ? 'El Anexo se mantendrá al día con cada cambio de MdC' : 'Actualización automática del Anexo desactivada'); };
   $('#avExcel').onclick = async () => { try { const r = await api('/api/abrir-excel', { method: 'POST', body: JSON.stringify({ id: 'mdc:' + av.anexo }) }); toast(r.mensaje); } catch (e) { toast(e.message, true); } };
-  $('#avVer').onclick = async () => { setView('hoja'); if (!P2.on) p2Toggle(true); await new Promise(r => setTimeout(r, 600)); const l = P2.libros.find(x => x.tipo === 'anexo'); if (l) await p2Abrir('lib:' + l.id, null); };
+  const verAnexo = async ancho => { setView('hoja'); if (!P2.on) p2Toggle(true); await new Promise(r => setTimeout(r, 600)); const l = P2.libros.find(x => x.tipo === 'anexo'); if (l) await p2Abrir('lib:' + l.id, null); if (ancho !== !!P2.ancho) p2Ancho(ancho); };
+  $('#avVer').onclick = () => verAnexo(false);
+  $('#avEdit').onclick = () => verAnexo(true);
+  document.querySelectorAll('[data-avlib]').forEach(b => b.onclick = async () => {
+    if (!confirm(`Las celdas fijadas a mano del bloque ${AL(b.dataset.avlib)} volverán a salir de su MdC en la próxima actualización. ¿Liberar?`)) return;
+    try { const r = await api('/api/anexo-vivo/liberar', { method: 'POST', body: JSON.stringify({ code: b.dataset.avlib }) }); toast(`${r.liberadas} celda(s) liberada(s)`); renderAnexo(); } catch (e) { toast(e.message, true); }
+  });
 }

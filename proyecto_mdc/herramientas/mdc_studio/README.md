@@ -238,6 +238,18 @@ Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studi
   terminar el recálculo cambian solo sus 4 líneas afectadas.
 - «Generar una copia del Anexo 7» sigue disponible (archivo nuevo en `salida/`, con verificación).
 
+**Editar el Anexo a mano** (botón «✎ Editar el Anexo»): abre el Anexo del proyecto en el panel derecho a todo el ancho
+(«⤢ Ampliar / ⤡ Reducir»). Se edita como en Excel: flechas y Tab para moverse, escribir sobre la celda, Enter/F2 para
+editar, Supr para borrar.
+- Si cambia el Fee A1 o un deflactor (H, I, K, M, O) de una línea de precios, la app rehace los fees siguientes
+  (J = H·(1−I), L = J·(1−K), N = L·(1−M), P = N·(1−O)); en el Anexo son valores y no se recalculan solos.
+- **Guardar en el Anexo del proyecto** escribe en el mismo archivo (el anterior va a `_retirados/`). Lo que usted escribió
+  queda **fijado a mano** (borde morado): la actualización por bloque no lo pisa y, si fijó un deflactor, rehace los fees
+  siguientes con su deflactor sobre el precio nuevo del MdC. «Guardar como copia» escribe aparte en `salida/`.
+- En la tarjeta «Anexo del proyecto», cada bloque muestra «✋ N fijada(s) a mano» y **Liberar** (vuelven a salir del MdC).
+- Probado: deflactor A3 de RFP-36 (Can+Inf) a 5 % → L/N/P rehechos; margen de Can+Inf a 26 % y actualizar el bloque →
+  K50 se mantuvo y L/N/P se rehicieron sobre el nuevo Fee A1 (diferencia < 1e-6); Liberar → el bloque vuelve al MdC.
+
 **Recalcular sin LibreOffice (Windows)**: si hay Microsoft Excel y `pywin32` (se instala con `requirements.txt`), la app
 recalcula con Excel en segundo plano (oculto, de a un MdC). LibreOffice sigue siendo la opción preferida si está instalado.
 
