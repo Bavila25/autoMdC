@@ -1,9 +1,11 @@
 import os
+import shutil
 import threading
 import webbrowser
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import archivos
@@ -16,11 +18,15 @@ from .anexo_vivo import AnexoVivo
 from .catalogo_proyectos import CatalogoProyectos
 from .model import Workspace, parse_input
 from .sim import Simulador
+from .escenario import Escenarios
+from .paquete import PAQ, router as paquete_router
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 app = FastAPI(title='MdC Studio')
+app.include_router(paquete_router)          # Cambios automáticos (componente aparte: app/paquete.py)
 WS: Workspace = None
 SIM: Simulador = None
+ESC = Escenarios()
 LIB: Libro = None
 VIS: Visor = None
 DEP: Grafo = None
@@ -73,7 +79,7 @@ class AutoRecalc:
                 if not j.running:
                     break
                 time.sleep(.25)
-        if w.index_job.running or j.running or (LIB is not None and LIB.job['running']):
+        if w.index_job.running or j.running or (LIB is not None and LIB.job['running']) or PAQ.ocupado():
             self.programar(8)
             return
         w.clasificar_inertes()                            # comentarios, etiquetas…: no piden recálculo
@@ -91,7 +97,7 @@ class AutoRecalc:
 def _precargar_grafos(w):
     """Tras indexar, carga en memoria los grafos de dependencias (así marcar «lo ligado» al editar no congela)."""
     import time
-    while w is WS and not w.ready:
+    while w is WS and (not w.ready or w._grafos_armando):   # los arma el indexado en procesos aparte
         time.sleep(2)
     for code in list(w.codes):
         if w is not WS:
@@ -106,12 +112,18 @@ def _precargar_grafos(w):
         pass
 
 
+ANEXO_SEGUIR = set()      # MdC con fórmulas editadas con «Editar en: Anexo»: su bloque pasa al Anexo al recalcular
+
+
 def anexo_auto(w, codes):
-    """Si está activo «Anexo al día», actualiza en el Anexo del proyecto los bloques de esos MdC."""
+    """Si está activo «Anexo al día», actualiza en el Anexo del proyecto los bloques de esos MdC (y siempre los de
+    MdC editados con «Editar en: Anexo» con fórmulas, que solo pueden pasar con su valor ya recalculado)."""
     try:
         av = AnexoVivo(w)
-        if av.auto():
-            r = av.actualizar(codes)
+        seguir = sorted(set(codes) & ANEXO_SEGUIR)
+        ANEXO_SEGUIR.difference_update(seguir)
+        if av.auto() or seguir:
+            r = av.actualizar(codes if av.auto() else seguir)
             if r.get('hechos'):
                 w._save_json('anexo_ultimo.json', {**r, 'fecha': __import__('app.model', fromlist=['now_iso']).now_iso()})
     except Exception as e:  # informativo: no corta la edición
@@ -152,10 +164,46 @@ def need_ready():
 
 @app.get('/')
 def index():
-    return FileResponse(os.path.join(HERE, 'static', 'index.html'))
+    """La página con cada js/css marcado con su fecha (?v=…): al actualizar la app, el navegador baja lo nuevo."""
+    import re
+    with open(os.path.join(HERE, 'static', 'index.html'), encoding='utf-8') as fh:
+        html = fh.read()
+
+    def marca(m):
+        p = os.path.join(HERE, 'static', m.group(2))
+        v = int(os.path.getmtime(p)) if os.path.exists(p) else 0
+        return f'{m.group(1)}/static/{m.group(2)}?v={v}"'
+    html = re.sub(r'((?:src|href)=")/static/([\w.-]+\.(?:js|css))"', marca, html)
+    return Response(html, media_type='text/html; charset=utf-8', headers={'Cache-Control': 'no-cache'})
+
+
+@app.middleware('http')
+async def _sin_cache_vieja(request, call_next):
+    r = await call_next(request)
+    if request.url.path.startswith('/static/'):
+        r.headers['Cache-Control'] = 'no-cache'           # el navegador pregunta si cambió (304 si no)
+    return r
 
 
 app.mount('/static', StaticFiles(directory=os.path.join(HERE, 'static')), name='static')
+
+
+_TIPO_LIBRO = {}          # (ruta, fecha) -> tipo: no abrir los libros en cada consulta de estado
+
+
+def _anexo_de(w):
+    """Nombre del Anexo 7 del proyecto (el mismo que usa el Anexo vivo) o None."""
+    for o in sorted(w.others, key=lambda x: x['file']):
+        p = os.path.join(w.orig_dir, o['file'])
+        try:
+            k = (p, os.path.getmtime(p))
+        except OSError:
+            continue
+        if k not in _TIPO_LIBRO:
+            _TIPO_LIBRO[k] = archivos.clasificar(p)['tipo']
+        if _TIPO_LIBRO[k] == 'anexo':
+            return o['file']
+    return None
 
 
 @app.get('/api/estado')
@@ -172,7 +220,87 @@ def estado():
             'recalculo': w.recalc_job.as_dict(), 'hojas': sheets, 'auto_en': AUTO.faltan(),
             'cambios': len(w.journal), 'versiones': w.versions[-10:],
             'pendientes': w.pending_by_code() if w.ready else {},
-            'libreoffice': w.puede_recalcular(), 'recalculador': w.recalculador(), 'workspace': w.root}
+            'libreoffice': w.puede_recalcular(), 'recalculador': w.recalculador(), 'workspace': w.root,
+            'anexo': _anexo_de(w), 'hojas_anexo': {c: list(v[1:]) for c, v in GA_MDC().items()},
+            'disco_libre': _disco_libre(w.root)}
+
+
+def _disco_libre(ruta):
+    """Bytes libres en el disco del proyecto (None si no se puede saber)."""
+    try:
+        return shutil.disk_usage(ruta).free
+    except OSError:
+        return None
+
+
+def GA_MDC():
+    """Bloque del Anexo de cada MdC: {código: (ruta, hoja, fila inicial, fila final)}."""
+    from .anexo_vivo import GA
+    return GA.MDC
+
+
+# ------------------------------------------------------------------ descargar los archivos con las ediciones
+@app.get('/api/descargas')
+def descargas_lista():
+    """Archivos que se pueden descargar: cada MdC con sus ediciones del registro y el Anexo del proyecto."""
+    w = need_ready()
+    pend = set(w.codigos_pendientes())
+    items = [{'id': 'mdc:' + m['code'], 'tipo': 'mdc', 'code': m['code'], 'file': m['file'],
+              'cambios': sum(len(v) for v in w.ediciones(m['code']).values()),
+              'por_recalcular': m['code'] in pend} for m in w.mdcs]
+    an = _anexo_de(w)
+    if an:
+        hist = w._load_json('anexo_historial.json', []) or []
+        sin_escribir = sum(len(c) for c in Visor(w)._ediciones().get(an, {}).values())
+        items.append({'id': 'anexo', 'tipo': 'anexo', 'file': an, 'cambios': sum(h.get('celdas', 0) for h in hist) + sin_escribir,
+                      'modificado': __import__('datetime').datetime.fromtimestamp(
+                          os.path.getmtime(os.path.join(w.orig_dir, an))).isoformat(timespec='minutes')})
+    return {'items': items, 'motor': w.recalculador(), 'excel': w.recalculador() == 'Excel' or w.excel_disponible(),
+            'preparando': _desc().estado()}
+
+
+DESC = None
+
+
+def _desc():
+    global DESC
+    if DESC is None:
+        from .descargas import Descargas
+        DESC = Descargas()
+    return DESC
+
+
+@app.post('/api/descargar/preparar')
+async def descargar_preparar(req: Request):
+    """Arma en segundo plano los archivos elegidos (ids: mdc:IND…, anexo), recalculados con Excel."""
+    b = await _body(req)
+    w = need_ready()
+    if PAQ.ocupado():
+        raise HTTPException(409, 'Hay un paquete de cambios en curso; descargue cuando termine.')
+    if AUTO.timer:                                         # el recálculo lo hace la descarga: no duplicar
+        AUTO.timer.cancel()
+        AUTO.cuando = None
+    try:
+        _desc().iniciar(w, b.get('ids') or [], _anexo_de(w), anexo_auto, b.get('nombres') or {}, b.get('zip'))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return _desc().estado()
+
+
+@app.get('/api/descargar/estado')
+def descargar_estado():
+    return _desc().estado()
+
+
+@app.get('/api/descargar/archivo')
+def descargar_archivo(lote: str):
+    p = _desc().ruta(lote)
+    if not p:
+        raise HTTPException(404, 'La descarga no está lista o ya no está disponible.')
+    return FileResponse(p, filename=os.path.basename(p),
+                        media_type='application/zip' if p.endswith('.zip') else None)
 
 
 # ------------------------------------------------------------------ archivos del espacio de trabajo
@@ -266,7 +394,7 @@ async def rehacer(req: Request):
     except ValueError as err:
         raise HTTPException(400, str(err))
     AUTO.programar()
-    return {'ok': True, 'entrada': e}
+    return {'ok': True, 'entrada': e, 'anexo': _anexo_deshacer(w, e['id'], rehacer=True)}
 
 
 @app.post('/api/auto-recalc')
@@ -287,13 +415,15 @@ def archivos_listar():
 
 
 @app.post('/api/archivos/subir')
-def archivos_subir(files: list[UploadFile] = File(...), comparar: str = Form('')):
+def archivos_subir(files: list[UploadFile] = File(...), comparar: str = Form(''), reemplaza: str = Form('')):
     """Sube uno o varios xlsx/xlsm a originales/. El anterior del mismo escenario va a _retirados/.
-    Con comparar=1 van a originales/_comparar/ (no entran al libro ni reemplazan a nadie)."""
+    Con comparar=1 van a originales/_comparar/ (no entran al libro ni reemplazan a nadie).
+    reemplaza=<archivo>: ese archivo también pasa a _retirados («Reemplazar» en una ficha)."""
     w = ws()
     _sin_trabajos(w)
     try:
-        r = archivos.recibir(w, [(f.filename, f.file) for f in files], comparar=comparar in ('1', 'true', 'si'))
+        r = archivos.recibir(w, [(f.filename, f.file) for f in files], comparar=comparar in ('1', 'true', 'si'),
+                             reemplaza_a=reemplaza or None)
     except ValueError as e:
         raise HTTPException(400, str(e))
     if r['reindexar']:
@@ -316,6 +446,35 @@ async def archivos_retirar(req: Request):
     if r['reindexar']:
         w.reload()
     return {'ok': True, **r}
+
+
+@app.post('/api/archivos/eliminar')
+async def archivos_eliminar(req: Request):
+    """Borra un archivo para siempre. Body: {file, donde: ''|'comparar'|'retirado'} (retirado: file = '<lote>/<archivo>')."""
+    w = ws()
+    _sin_trabajos(w)
+    body = await req.json()
+    try:
+        r = archivos.eliminar(w, body.get('file'), body.get('donde') or '', body.get('confirmar') or '')
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except FileNotFoundError:
+        raise HTTPException(404, 'El archivo ya no está')
+    except OSError as e:                                   # p. ej. abierto en Excel
+        raise HTTPException(409, f'No se pudo eliminar (¿está abierto en Excel?): {e.strerror or e}')
+    if r['reindexar']:
+        w.reload()
+    return {'ok': True, **r}
+
+
+@app.post('/api/archivos/vaciar-retirados')
+def archivos_vaciar_retirados():
+    w = ws()
+    _sin_trabajos(w)
+    try:
+        return {'ok': True, **archivos.vaciar_retirados(w)}
+    except OSError as e:
+        raise HTTPException(409, f'No se pudo vaciar (¿hay un archivo abierto en Excel?): {e.strerror or e}')
 
 
 # ------------------------------------------------------------------ proyectos y pantalla previa
@@ -420,7 +579,22 @@ def _operar(actual, op, x):
     if not isinstance(actual, (int, float)) or isinstance(actual, bool):
         return _SIN_CAMBIO
     r = {'sumar': actual + x, 'restar': actual - x, 'multiplicar': actual * x, 'dividir': actual / x}[op]
+    if isinstance(r, float):
+        r = float(f'{r:.15g}')                            # 15 cifras como Excel: 0,1×1,1 = 0,11 (no 0,11000000000000001)
     return int(r) if isinstance(r, float) and r.is_integer() and isinstance(actual, int) and isinstance(x, int) else r
+
+
+def _copiar_de(actual, origen, destino):
+    """Contenido de `origen` llevado a `destino`, con las referencias relativas ajustadas (como Rellenar de Excel)."""
+    if isinstance(actual, dict):                         # fórmula matricial: se edita en Excel
+        return _SIN_CAMBIO
+    if isinstance(actual, str) and actual.startswith('=') and origen.upper() != destino.upper():
+        from openpyxl.formula.translate import Translator
+        try:
+            return Translator(actual, origin=origen.upper()).translate_formula(destino.upper())
+        except Exception:                                # noqa: BLE001 (se copia tal cual)
+            return actual
+    return actual
 
 
 @app.post('/api/editar')
@@ -442,8 +616,15 @@ async def editar(req: Request):
         hoja = ch.get('hoja') or sheet
         for code in codes:
             c = content
-            if ch.get('operacion'):                       # pegado especial con operación (como Excel)
-                c = _operar(w.contenido_actual(code, hoja, ch['addr']), ch['operacion'], ch.get('operando'))
+            if ch.get('copiar_de'):                       # rellenar (Ctrl+D / Ctrl+R): cada MdC desde su propia celda
+                c = _copiar_de(w.contenido_actual(code, hoja, ch['copiar_de']), ch['copiar_de'], ch['addr'])
+                if c is _SIN_CAMBIO:
+                    continue
+            elif ch.get('operacion'):                       # pegado especial / operar sobre la selección (como Excel)
+                actual = w.contenido_actual(code, hoja, ch['addr'])
+                if ch.get('saltar_vacias') and actual in (None, ''):
+                    continue
+                c = _operar(actual, ch['operacion'], ch.get('operando'))
                 if c is _SIN_CAMBIO:
                     continue
             changes.append({'code': code, 'addr': ch['addr'], 'content': c, 'sheet': hoja})
@@ -451,7 +632,19 @@ async def editar(req: Request):
         entry = w.edit(sheet, changes, label=body.get('label', ''))
     except ValueError as e:
         raise HTTPException(400, str(e))
-    anexo = None
+    anexo, anexo_directo = None, None
+    if body.get('anexo') and changes:                    # «Editar en: Anexo»: la misma edición, al Anexo del proyecto
+        # si el MdC ya tenía ese valor (p. ej. se editó antes sin «Anexo»), igual se pasa al Anexo
+        ent = entry or {'id': None, 'label': body.get('label', ''),
+                        'cells': [{'code': c['code'], 'sheet': c['sheet'], 'addr': c['addr'], 'after': c['content']}
+                                  for c in changes]}
+        try:
+            anexo_directo = AnexoVivo(w).aplicar_edicion(ent)
+            ANEXO_SEGUIR.update(anexo_directo['al_recalcular'])
+        except ValueError as e:
+            anexo_directo = {'error': str(e)}
+        except Exception as e:  # noqa: BLE001 (la edición del MdC ya quedó registrada)
+            anexo_directo = {'error': f'No se pudo escribir en el Anexo: {e}'}
     if entry:
         AUTO.programar()
         codes = sorted({c['code'] for c in entry['cells']})
@@ -463,7 +656,23 @@ async def editar(req: Request):
                     anexo = av.actualizar(sim)
                 except ValueError as e:
                     anexo = {'error': str(e)}
-    return {'ok': True, 'entrada': entry, 'sincronia': LIB.sincronia(sheet, entry), 'anexo': anexo}
+    return {'ok': True, 'entrada': entry, 'sincronia': LIB.sincronia(sheet, entry), 'anexo': anexo,
+            'anexo_directo': anexo_directo, 'formulas_pisadas': _formulas_pisadas(entry)}
+
+
+def _formulas_pisadas(entry):
+    """Celdas de la edición que tenían fórmula y quedaron con un valor fijo: dejan de seguir a su origen
+    (p. ej. un fee del Anexo que ya no sale de PRICING). -> [[código, hoja, celda]] (máx. 20)"""
+    es_f = lambda v: isinstance(v, str) and v.startswith('=')
+    return [[c['code'], c['sheet'], c['addr']] for c in (entry or {}).get('cells', [])
+            if es_f(c.get('before')) and not es_f(c.get('after')) and c.get('after') not in (None, '')][:20]
+
+
+def _anexo_deshacer(w, eid, rehacer=False):
+    try:
+        return AnexoVivo(w).deshacer_edicion(eid, rehacer)
+    except Exception as e:  # noqa: BLE001 (el MdC ya se deshizo)
+        return {'error': str(e)}
 
 
 @app.get('/api/registro')
@@ -474,9 +683,10 @@ def registro():
 
 @app.post('/api/registro/{eid}/revertir')
 def revertir(eid: str):
-    ws().revert(eid)
+    w = ws()
+    w.revert(eid)
     AUTO.programar()
-    return {'ok': True}
+    return {'ok': True, 'anexo': _anexo_deshacer(w, eid)}
 
 
 @app.get('/api/registro.csv')
@@ -490,7 +700,91 @@ async def guardar(req: Request):
     w = need_ready()
     body = await req.json() if (await req.body()) else {}
     v = w.save_version(body.get('nota', ''))
-    return {'ok': True, 'version': v}
+    return {'ok': True, 'version': v, 'descarga': f'/api/guardar/descargar?version={v["id"]}'}
+
+
+class _Flujo:
+    """Destino de escritura de zipfile que entrega los bytes por tramos (zip sin archivo temporal en disco)."""
+    def __init__(self):
+        self.partes, self.pos = [], 0
+
+    def write(self, b):
+        self.partes.append(bytes(b))
+        self.pos += len(b)
+        return len(b)
+
+    def tell(self):
+        return self.pos
+
+    def flush(self):
+        pass
+
+    def sacar(self):
+        b, self.partes = b''.join(self.partes), []
+        return b
+
+
+def zip_en_flujo(rutas, nombres=None, mapa=None, tramo=1 << 20):
+    """Genera un .zip con esos archivos, tramo a tramo. Sin comprimir: los xlsx ya vienen comprimidos y así no
+    hay que esperar ni ocupar disco (el C: suele andar justo). nombres: {ruta: nombre dentro del zip}; mapa: vínculos
+    a reapuntar si se cambió el nombre de un MdC (ver nombres_salida; ese libro se arma en memoria)."""
+    import io
+    import zipfile
+    from .nombres_salida import reapuntar_vinculos
+    f = _Flujo()
+    with zipfile.ZipFile(f, 'w', zipfile.ZIP_STORED) as z:
+        for p in rutas:
+            fuente = p
+            if mapa and p.lower().endswith(('.xlsx', '.xlsm')):
+                b = io.BytesIO()
+                if reapuntar_vinculos(p, b, mapa):
+                    b.seek(0)
+                    fuente = b
+            arc = (nombres or {}).get(p) or os.path.basename(p)
+            with (open(p, 'rb') if fuente is p else fuente) as src, z.open(arc, 'w', force_zip64=True) as dst:
+                while True:
+                    b = src.read(tramo)
+                    if not b:
+                        break
+                    dst.write(b)
+                    yield f.sacar()
+            yield f.sacar()
+    yield f.sacar()
+
+
+@app.get('/api/guardar/descargar')
+def guardar_descargar(version: str, nombres: str = '', zip: str = ''):
+    """La versión guardada (los MdC + registro_cambios.csv) como descarga del navegador, en un .zip.
+    nombres: JSON {código: nombre del archivo dentro del zip}; zip: nombre del .zip (vacío = MdC_version_<id>.zip)."""
+    import json
+    from .nombres_salida import planificar, nombre_seguro
+    w = need_ready()
+    v = next((x for x in w.versions if x['id'] == version), None)
+    if not v or not os.path.isdir(v['dir']):
+        raise HTTPException(404, 'Esa versión ya no está en workspace/salida.')
+    rutas = [p for p in v['files'].values() if os.path.isfile(p)]
+    csv = os.path.join(v['dir'], 'registro_cambios.csv')
+    if os.path.isfile(csv):
+        rutas.append(csv)
+    if not rutas:
+        raise HTTPException(404, 'La versión no tiene archivos.')
+    try:
+        pedidos = json.loads(nombres) if nombres else {}
+    except ValueError:
+        pedidos = {}
+    clave = {p: c for c, p in v['files'].items()}
+    finales, mapa = planificar([(clave.get(p, os.path.basename(p)), os.path.basename(p)) for p in rutas],
+                               pedidos if isinstance(pedidos, dict) else {})
+    arc = {p: finales[clave.get(p, os.path.basename(p))] for p in rutas}
+    nombre = nombre_seguro(zip, f'MdC_version_{version}.zip')
+    return StreamingResponse(zip_en_flujo(rutas, arc, mapa), media_type='application/zip',
+                             headers={'Content-Disposition': _adjunto(nombre)})
+
+
+def _adjunto(nombre):
+    """Content-Disposition con el nombre elegido (acentos incluidos) y uno ASCII de respaldo."""
+    ascii_ = nombre.encode('ascii', 'ignore').decode().replace('"', '') or 'descarga.zip'
+    return f"attachment; filename=\"{ascii_}\"; filename*=UTF-8''{quote(nombre)}"
 
 
 @app.post('/api/recalcular')
@@ -504,22 +798,9 @@ async def recalcular(req: Request):
     return {'ok': True}
 
 
-@app.get('/api/panel')
-def panel():
-    return need_ready().panel()
-
-
 @app.get('/api/diferencias')
 def diferencias(sheet: str, activo: str):
     return {'items': need_ready().diff_list(sheet, activo)}
-
-
-@app.post('/api/corregir/realinear')
-async def realinear(req: Request):
-    w = need_ready()
-    body = await req.json()
-    entry = w.fix_realign(body['code'], body['ref'])
-    return {'ok': True, 'entrada': entry}
 
 
 @app.get('/api/sim/contexto')
@@ -539,21 +820,38 @@ async def sim_aplicar_margen(req: Request):
     return {'ok': True, 'entrada': entry}
 
 
-@app.post('/api/sim/aplicar-parametro')
-async def sim_aplicar_parametro(req: Request):
-    need_ready()
-    b = await req.json()
-    if not b.get('codes'):
-        raise HTTPException(400, 'Marque al menos un MdC en «Editar en».')
+@app.get('/api/sim/palancas')
+def sim_palancas():
+    return {'palancas': ESC.palancas(need_ready()), 'escenario': ESC.estado()}
+
+
+@app.post('/api/sim/escenario/simular')
+async def sim_escenario_simular(req: Request):
+    w = need_ready()
     try:
-        entry = SIM.aplicar_parametro(b['id'], b['codes'], float(b['valor']))
-    except (StopIteration, ValueError) as e:
+        ESC.simular(w, await req.json())
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    return {'ok': True}
+
+
+@app.get('/api/sim/escenario/estado')
+def sim_escenario_estado():
+    return ESC.estado()
+
+
+@app.post('/api/sim/escenario/aplicar')
+async def sim_escenario_aplicar(req: Request):
+    w = need_ready()
+    try:
+        entry = ESC.aplicar(w, await req.json())
+    except ValueError as e:
         raise HTTPException(400, str(e))
     AUTO.programar()
     return {'ok': True, 'entrada': entry}
 
 
-# ------------------------------------------------------------------ libro: revisión, propagación, Anexo 7, trazabilidad
+# ------------------------------------------------------------------ libro: revisión, propagación, Anexo 7
 def lib():
     if LIB is None:
         raise HTTPException(503, 'Espacio de trabajo no inicializado')
@@ -586,7 +884,7 @@ def libro_estado():
 
 @app.get('/api/libro/resultado/{nombre}')
 def libro_resultado(nombre: str):
-    if nombre not in ('revision', 'propagacion', 'anexo', 'trazabilidad', 'flujo', 'comparar'):
+    if nombre not in ('revision', 'propagacion', 'anexo', 'flujo', 'comparar'):
         raise HTTPException(404, 'Resultado desconocido')
     return {'resultado': lib().cargar(nombre)}
 
@@ -628,11 +926,6 @@ async def libro_anexo(req: Request):
 async def libro_actualizar_todo(req: Request):
     need_ready()
     return _lanzar(lib().actualizar_todo, await _body(req))
-
-
-@app.post('/api/libro/trazabilidad')
-async def libro_trazabilidad(req: Request):
-    return _lanzar(lib().trazar, (await _body(req)).get('fuente'))
 
 
 # ------------------------------------------------------------------ colores y comentarios
@@ -724,7 +1017,8 @@ def visor_bloque(id: str, sheet: str, r0: int, r1: int, c0: int, c1: int):
 @app.post('/api/visor/editar')
 async def visor_editar(req: Request):
     b = await _body(req)
-    return _vis(vis().editar, b.get('id'), b.get('sheet'), b.get('addr', ''), b.get('texto'))
+    cambios = b.get('cambios') or [{'addr': b.get('addr', ''), 'texto': b.get('texto')}]
+    return _vis(vis().editar, b.get('id'), b.get('sheet'), cambios, bool(b.get('crudo')))
 
 
 @app.post('/api/visor/descartar')
@@ -736,7 +1030,7 @@ async def visor_descartar(req: Request):
 async def visor_guardar(req: Request):
     b = await _body(req)
     _sin_trabajos(ws())
-    return _vis(vis().guardar, b.get('id'), bool(b.get('reemplazar')))
+    return _vis(vis().guardar, b.get('id'))
 
 
 @app.post('/api/abrir-excel')

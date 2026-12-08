@@ -5,17 +5,17 @@
 <title>MdC Studio · BBVA Perú</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/static/styles.css">
+<link rel="stylesheet" href="/static/paquete.css">
 </head>
 <body>
 <header id="top">
   <div class="brand"><span class="logo">▦</span> MdC Studio <small>BBVA Perú 2027-2031</small></div>
   <div class="views">
     <button data-view="hoja" class="view on" title="Los MdC hoja por hoja; a la derecha puede abrir otro MdC, el Anexo o el Dimensionado">MdC</button>
-    <button data-view="panel" class="view">Panel</button>
+    <button data-view="paquete" class="view" title="Recetas de cambios que la app aplica sola: propagar, palancas, margen o precio objetivo, Anexo y reporte">⚡ Cambios automáticos</button>
     <button data-view="sim" class="view">Simulador</button>
     <button data-view="libro" class="view" title="Revisión del libro, vínculos entre MdC y propagación desde el Independiente">Libro</button>
-    <button data-view="anexo" class="view" title="Generar el Anexo 7 desde los 6 MdC">Anexo 7</button>
-    <button data-view="traz" class="view" title="De cada precio del Anexo hasta Dimensionamiento">Trazabilidad</button>
+    <button data-view="anexo" class="view" title="El Anexo del proyecto como en Excel: cada bloque sale de su MdC">Anexo 7</button>
     <button data-view="comparar" class="view" title="Comparar un MdC con otra versión, y el Dimensionado de Mesa con el MdC">Comparar</button>
     <button data-view="archivos" class="view" title="Subir, reemplazar o retirar los xlsx del espacio de trabajo">Archivos</button>
   </div>
@@ -23,8 +23,9 @@
   <button id="btnProyecto" class="ghost" title="Proyectos, sus archivos y crear un MdC nuevo">📁 Proyecto</button>
   <div id="jobs" class="jobs"></div>
   <button id="btnRegistro" class="ghost" title="Registro de cambios">Registro <b id="nCambios">0</b></button>
-  <button id="btnGuardar" class="primary" title="Escribe los cambios en una copia de cada xlsx (salida/AAAAMMDD_hhmmss)">Guardar versión</button>
+  <button id="btnGuardar" class="primary" title="Escribe los cambios en una copia de cada xlsx (salida/AAAAMMDD_hhmmss) y la baja como .zip por el navegador">Guardar versión</button>
   <button id="btnRecalc" class="ghost" title="Recalcula la última versión guardada con LibreOffice para ver el efecto en precios">Recalcular</button>
+  <button id="btnDescargar" class="ghost" title="Descargar los MdC y el Anexo con las ediciones: mismo archivo que el original, elija cuáles">⬇ Descargar</button>
 </header>
 <div id="rcBar" class="rcbar" hidden></div>
 
@@ -41,6 +42,7 @@
     <span class="fx">ƒx</span>
     <input id="fx" spellcheck="false" autocomplete="off" placeholder="Valor o fórmula (sintaxis Excel en inglés: =SUM(A1:A3)) · Enter aplica al ámbito «Editar en»">
     <div id="scopeHint" class="scopehint"></div>
+    <span id="selInfo" class="selinfo" title="Selección: Ctrl+clic agrega otra zona · clic en la letra o el número elige la columna o la fila · Ctrl+A todo"></span>
     <button id="btnPane2" class="mini" title="Abrir otro MdC, el Anexo 7 o el Dimensionado en un panel a la derecha">◫ Ver otro al lado</button>
     <div class="nav">
       <button id="prevDiff" class="mini" title="Diferencia anterior (Shift+F8)">◀</button>
@@ -84,12 +86,24 @@
   </footer>
 </section>
 
-<section id="panelView" hidden></section>
 <section id="simView" hidden></section>
+<section id="paqueteView" class="pview" hidden></section>
 <section id="archivosView" hidden></section>
 <section id="libroView" class="pview" hidden></section>
-<section id="anexoView" class="pview" hidden></section>
-<section id="trazView" class="pview" hidden></section>
+<section id="anexoView" hidden>
+  <div id="axVacio" class="pview" hidden><div class="card"><h2>Anexo 7</h2><p>Suba el Anexo 7 del proyecto en <b>Archivos</b> (o en 📁 Proyecto) para trabajarlo aquí.</p></div></div>
+  <div id="axCuerpo" class="axcuerpo">
+    <div id="axbar" class="axbar"></div>
+    <div id="axhead" class="p2head"></div>
+    <div class="p2fbar"><div id="axaddr" class="addr"></div><span class="fx">ƒx</span><input id="axfx" spellcheck="false" autocomplete="off"></div>
+    <div id="axnota" class="p2nota"></div>
+    <div class="axmain">
+      <div id="axgrid"><div id="axcorner"></div><div id="axcolhdr"></div><div id="axrowhdr"></div><div id="axbody"><div id="axspacer"></div><div id="axlayer"></div></div></div>
+      <aside id="axinsp"></aside>
+    </div>
+    <div id="axtabs" class="axtabs"></div>
+  </div>
+</section>
 <section id="compararView" class="pview" hidden></section>
 <div id="syncbar" hidden></div>
 
@@ -105,9 +119,13 @@
     <main id="lnMain"><div class="hint">Cargando…</div></main>
   </div>
 </div>
+<div id="regModal" class="modal" hidden><div class="card mbox wide" id="regBox"></div></div>
+<div id="descModal" class="modal" hidden><div class="card mbox" id="descBox"></div></div>
 <div id="impModal" class="modal" hidden><div class="card mbox" id="impBox"></div></div>
 <div id="crearModal" class="modal" hidden><div class="card mbox" id="crearBox"></div></div>
 <div id="pegarModal" class="modal" hidden><div class="card mbox" id="pegarBox"></div></div>
+<div id="guardarModal" class="modal" hidden><div class="card mbox" id="guardarBox"></div></div>
+<div id="operarModal" class="modal" hidden><div class="card mbox opsel" id="operarBox"></div></div>
 <div id="ctxMenu" class="ctxmenu" hidden></div>
 
 <div id="loading">
@@ -122,6 +140,7 @@
 <div id="toast"></div>
 <script src="/static/app.js"></script>
 <script src="/static/sim.js"></script>
+<script src="/static/paquete.js"></script>
 <script src="/static/archivos.js"></script>
 <script src="/static/libro.js"></script>
 <script src="/static/comparar.js"></script>

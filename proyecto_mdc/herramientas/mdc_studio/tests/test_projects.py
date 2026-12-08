@@ -28,7 +28,8 @@ BLQ = sorted(glob.glob(str(MDC_DIR / '*Bloques*.xlsx')))
 
 def esperar(w, s=180):
     t = time.time()
-    while (w.index_job.running or not w.ready) and time.time() - t < s:
+    time.sleep(.2)                                   # que arranque el hilo de indexado
+    while (w.index_job.running or (w.mdcs and not w.ready)) and time.time() - t < s:   # vacío: nunca queda «listo»
         time.sleep(.3)
 
 

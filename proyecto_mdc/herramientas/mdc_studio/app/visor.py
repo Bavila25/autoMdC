@@ -2,9 +2,10 @@
 
 - Los MdC del proyecto se leen de la grilla (mismo índice). Este módulo atiende los libros que NO son MdC del libro:
   el Anexo 7, el Dimensionado y los subidos «para comparar».
-- El Anexo se puede trabajar aquí: cada celda editada queda en `anexo_ediciones.json` (reversible) y «Guardar»
-  escribe una copia con edición quirúrgica del XML (no se pierden formatos ni validaciones). Opcionalmente la copia
-  pasa a ser el Anexo base del proyecto (el anterior va a _retirados/; nada se borra).
+- El Anexo del proyecto se edita aquí (vista Anexo 7 y panel derecho): cada celda queda en `anexo_ediciones.json`
+  (se ve en verde y se deshace con Ctrl+Z) hasta escribirse en el Anexo del proyecto con edición quirúrgica del XML
+  (no se pierden formatos ni validaciones; el anterior va a _retirados/). Se escribe con «Guardar en el Anexo» o
+  sola antes de actualizar bloques, de pasarle una edición de un MdC o de descargar (confirmar_anexo).
 - «Abrir en Excel» abre el archivo en el Excel del equipo donde corre la app (Windows / macOS / Linux con xdg-open).
 """
 import datetime
@@ -127,36 +128,48 @@ class Visor:
 
     # ------------------------------------------------------------------ edición del Anexo
     def _ediciones(self):
-        return self.ws._load_json(EDIT_JSON, {}) or {}
+        ed = self.ws._load_json(EDIT_JSON, {}) or {}
+        return {k: v for k, v in ed.items() if k.lower().endswith(('.xlsx', '.xlsm'))}
 
-    def editar(self, fid, sheet, addr, texto):
+    def editar(self, fid, sheet, cambios, crudo=False):
+        """cambios: [{addr, texto}] (lo escrito, se interpreta como en la grilla) o, con crudo=True, [{addr, contenido}]
+        (para deshacer: sin rehacer la cadena de fees). -> ediciones, fees rehechos y «previo» (cómo estaba cada celda
+        tocada, para deshacer)."""
         if not fid.startswith('mdc:'):
             raise ValueError('Solo se edita el Anexo del proyecto.')
         path = self.ruta(fid)
         if AR.clasificar(path)['tipo'] != 'anexo':
-            raise ValueError('Solo el Anexo 7 se edita aquí; los MdC se editan en la grilla de la izquierda.')
+            raise ValueError('Solo el Anexo 7 se edita aquí; los MdC se editan en la vista MdC.')
         d = self._datos(path)
         if sheet not in d:
             raise ValueError('Hoja no encontrada')
-        addr = addr.upper()
-        orig = d[sheet]['cells'].get(addr, [None, None])[0]
-        if isinstance(orig, dict):
-            raise ValueError(f'{addr} es parte de una fórmula matricial; edítela en Excel.')
-        content = parse_input(texto)
+        nombre = os.path.basename(path)
         ed = self._ediciones()
-        hoja = ed.setdefault(os.path.basename(path), {}).setdefault(sheet, {})
-        if content == orig:
-            hoja.pop(addr, None)
-        else:
-            hoja[addr] = content
-        cadena = self._cadena(d, sheet, addr, hoja)
+        hoja = ed.setdefault(nombre, {}).setdefault(sheet, {})
+        antes = dict(hoja)
+        archivo = lambda a: d[sheet]['cells'].get(a, [None, None])[0]
+        cadena = []
+        for ch in cambios:
+            addr = str(ch.get('addr', '')).upper()
+            orig = archivo(addr)
+            if isinstance(orig, dict):
+                raise ValueError(f'{addr} es parte de una fórmula matricial; edítela en Excel.')
+            content = ch.get('contenido') if crudo else parse_input(ch.get('texto'))
+            if content == orig:
+                hoja.pop(addr, None)
+            else:
+                hoja[addr] = content
+            if not crudo:
+                cadena += self._cadena(d, sheet, addr, hoja)
+        previo = {a: (antes[a] if a in antes else archivo(a)) for a in set(antes) | set(hoja)
+                  if antes.get(a, '\0') != hoja.get(a, '\0')}
         der = self.ws._load_json(CADENA_JSON, {}) or {}          # fees rehechos (no se fijan: los escribió la app)
-        dh = set(der.setdefault(os.path.basename(path), {}).get(sheet, [])) - {addr}
+        dh = set(der.setdefault(nombre, {}).get(sheet, [])) - {str(c.get('addr', '')).upper() for c in cambios}
         dh |= set(cadena)
-        der[os.path.basename(path)][sheet] = sorted(dh & set(hoja))
+        der[nombre][sheet] = sorted(dh & set(hoja))
         self.ws._save_json(CADENA_JSON, der)
-        self.ws._save_json(EDIT_JSON, ed)
-        return {'ok': True, 'ediciones': sum(len(v) for v in ed.get(os.path.basename(path), {}).values()), 'cadena': cadena}
+        self.ws._save_json(EDIT_JSON, {**(self.ws._load_json(EDIT_JSON, {}) or {}), nombre: ed[nombre]})
+        return {'ok': True, 'ediciones': sum(len(v) for v in ed[nombre].values()), 'cadena': cadena, 'previo': previo}
 
     @staticmethod
     def _cadena(d, sheet, addr, hoja_ed):
@@ -190,7 +203,7 @@ class Visor:
 
     def descartar(self, fid):
         path = self.ruta(fid)
-        ed = self._ediciones()
+        ed = self.ws._load_json(EDIT_JSON, {}) or {}
         ed.pop(os.path.basename(path), None)
         self.ws._save_json(EDIT_JSON, ed)
         der = self.ws._load_json(CADENA_JSON, {}) or {}
@@ -198,40 +211,52 @@ class Visor:
         self.ws._save_json(CADENA_JSON, der)
         return {'ok': True}
 
-    def guardar(self, fid, reemplazar=False):
-        """Escribe una copia del Anexo con las ediciones. reemplazar=True: la copia pasa a ser el Anexo base."""
+    def guardar(self, fid):
+        """Escribe las ediciones en el Anexo del proyecto (copia del anterior en _retirados/). Lo que escribió el
+        usuario queda fijado a mano: la actualización por bloque no lo pisa (los fees que rehízo la app, sí)."""
         path = self.ruta(fid)
         nombre = os.path.basename(path)
-        ed = self._ediciones().get(nombre, {})
-        if not any(ed.values()):
+        ed = {s_: v for s_, v in self._ediciones().get(nombre, {}).items() if v}
+        if not ed:
             raise ValueError('No hay ediciones para guardar.')
         d = self._datos(path)
-        translated = {s: {a: e[0] for a, e in d[s]['cells'].items() if is_formula(e[0])} for s in ed}
-        outdir = os.path.join(self.ws.out_dir, f'anexo_editado_{_ts()}')
-        os.makedirs(outdir, exist_ok=True)
-        dst = os.path.join(outdir, nombre)
-        xlsx_io.write_package(path, dst, {s: dict(v) for s, v in ed.items() if v}, translated)
-        res = {'ok': True, 'salida': dst, 'celdas': sum(len(v) for v in ed.values()), 'reemplazado': False}
-        if reemplazar:
-            man = self.ws._load_json(MANUAL_JSON, {}) or {}       # quedan fijadas a mano las que escribió el usuario
-            der = (self.ws._load_json(CADENA_JSON, {}) or {}).get(nombre, {})
-            for s_, celdas in ed.items():
-                man.setdefault(nombre, {}).setdefault(s_, {}).update(
-                    {a: (None if isinstance(v, dict) else v) for a, v in celdas.items() if a not in der.get(s_, [])})
-            self.ws._save_json(MANUAL_JSON, man)
-            lote = _ts()
-            rdir = os.path.join(self.ws.orig_dir, AR.RETIRADOS, lote)
-            os.makedirs(rdir, exist_ok=True)
-            shutil.move(path, os.path.join(rdir, nombre))
-            shutil.copy2(dst, path)
-            res.update(reemplazado=True, lote=lote)
-        todas = self._ediciones()
-        todas.pop(nombre, None)
-        self.ws._save_json(EDIT_JSON, todas)
-        der = self.ws._load_json(CADENA_JSON, {}) or {}
-        der.pop(nombre, None)
-        self.ws._save_json(CADENA_JSON, der)
-        return res
+        translated = {s_: {a: e[0] for a, e in d[s_]['cells'].items() if is_formula(e[0])} for s_ in ed}
+        lote = base = _ts()
+        k = 2
+        while os.path.exists(os.path.join(self.ws.orig_dir, AR.RETIRADOS, lote, nombre)):
+            lote, k = f'{base}_{k}', k + 1
+        rdir = os.path.join(self.ws.orig_dir, AR.RETIRADOS, lote)
+        os.makedirs(rdir, exist_ok=True)
+        shutil.copy2(path, os.path.join(rdir, nombre))
+        tmp = path + '.guardando'
+        xlsx_io.write_package(path, tmp, ed, translated)
+        os.replace(tmp, path)
+        man = self.ws._load_json(MANUAL_JSON, {}) or {}
+        der = (self.ws._load_json(CADENA_JSON, {}) or {}).get(nombre, {})
+        for s_, celdas in ed.items():
+            man.setdefault(nombre, {}).setdefault(s_, {}).update(
+                {a: (None if isinstance(v, dict) else v) for a, v in celdas.items() if a not in der.get(s_, [])})
+        self.ws._save_json(MANUAL_JSON, man)
+        n = sum(len(v) for v in ed.values())
+        hist = self.ws._load_json('anexo_historial.json', []) or []
+        hist.append({'fecha': lote, 'bloques': [], 'celdas': n, 'motivo': 'edición a mano del Anexo',
+                     'respaldo': f'_retirados/{lote}/{nombre}'})
+        self.ws._save_json('anexo_historial.json', hist[-50:])
+        self.descartar(fid)
+        return {'ok': True, 'celdas': n, 'lote': lote}
+
+
+def confirmar_anexo(ws):
+    """Si hay ediciones a mano del Anexo sin escribir, las escribe en el Anexo del proyecto (antes de que otra cosa
+    lo lea o lo escriba: actualizar bloques, «Editar en: Anexo», descargar). -> n.º de celdas escritas."""
+    lst = AR.listar(ws)
+    if not lst['anexos']:
+        return 0
+    v = Visor(ws)
+    fid = 'mdc:' + lst['anexos'][0]
+    if not any(v._ediciones().get(lst['anexos'][0], {}).values()):
+        return 0
+    return v.guardar(fid)['celdas']
 
 
 def abrir_en_excel(path):

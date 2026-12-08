@@ -18,6 +18,7 @@ import openpyxl
 
 from . import archivos as AR
 from . import xlsx_io
+from .visor import confirmar_anexo
 
 HERR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 if HERR not in sys.path:
@@ -28,6 +29,7 @@ COLS = 'HIJKLMNOP'
 MARGEN = re.compile(r'C(9|1[0-8])|D6')
 ALIAS = {'IND': 'Indep', 'BLQ': 'Bloques', 'B12': 'EU+Can', 'B13': 'EU+Inf', 'B23': 'Can+Inf', 'T123': 'Integral'}
 TOL = 1e-9
+DESHACER_JSON = 'anexo_deshacer.json'   # ediciones de MdC pasadas al Anexo, por id (para deshacer)
 
 
 def _num(v):
@@ -43,6 +45,12 @@ def _igual(a, b):
 class AnexoVivo:
     def __init__(self, ws):
         self.ws = ws
+        if not os.path.exists(ws._p(DESHACER_JSON)):          # antes compartía anexo_ediciones.json con el visor
+            viejo = ws._load_json('anexo_ediciones.json', {}) or {}
+            mover = {k: v for k, v in viejo.items() if isinstance(v, dict) and 'antes' in v}
+            if mover:
+                ws._save_json(DESHACER_JSON, mover)
+                ws._save_json('anexo_ediciones.json', {k: v for k, v in viejo.items() if k not in mover})
 
     def ruta(self):
         lst = AR.listar(self.ws)
@@ -176,6 +184,7 @@ class AnexoVivo:
     def actualizar(self, codes=None, incluir_simulados=True):
         """Escribe en el Anexo del proyecto los bloques que cambiaron (o solo los de codes)."""
         ws = self.ws
+        confirmar_anexo(ws)                                   # lo editado a mano queda fijado antes de comparar
         est = self.estado()
         path = self.ruta()
         wv = openpyxl.load_workbook(path, data_only=True)
@@ -221,3 +230,116 @@ class AnexoVivo:
 
     def auto(self):
         return (self.ws._load_json('config_app.json', {}) or {}).get('anexo_auto', False)
+
+    # ------------------------------------------------------------------ «Editar en: Anexo»: la edición pasa al Anexo
+    @staticmethod
+    def _en_bloque(code, hoja, addr):
+        """(hoja, fila, columna) si la celda de ese MdC es una del Anexo (H:P de su bloque); si no, None."""
+        if code not in GA.MDC:
+            return None
+        _p, h, r0, r1 = GA.MDC[code]
+        m = re.fullmatch(r'([A-Z]+)(\d+)', addr or '')
+        if not m or hoja != h or len(m.group(1)) != 1 or m.group(1) not in COLS or not r0 <= int(m.group(2)) <= r1:
+            return None
+        return h, int(m.group(2)), m.group(1)
+
+    def aplicar_edicion(self, entrada):
+        """Pasa al Anexo del proyecto, al instante, una edición del registro hecha con «Editar en: Anexo».
+        Solo las celdas H:P del bloque de cada MdC (misma hoja y fila: 02 ← IND, 03 ← BLQ, 04 ← B12/B13/B23,
+        05 ← T123). Un número va tal cual y rehace los fees siguientes de la fila (J = H·(1−I), L = J·(1−K),
+        N = L·(1−M), P = N·(1−O)), como hace el Anexo. Una fórmula no se puede copiar al Anexo (no tiene las hojas
+        del MdC): se devuelve en «al_recalcular» y pasa con su valor cuando ese MdC se recalcula.
+        Queda anotado por id de edición para deshacerlo y rehacerlo junto con el MdC."""
+        confirmar_anexo(self.ws)
+        path = self.ruta()
+        wf = openpyxl.load_workbook(path)
+        wv = openpyxl.load_workbook(path, data_only=True)
+        por_fila, omitidas, al_recalcular = {}, [], set()
+        for c in entrada['cells']:
+            pos = self._en_bloque(c['code'], c['sheet'], c['addr'])
+            if pos is None:
+                continue
+            h, r, col = pos
+            v = c['after']
+            if isinstance(wf[h][c['addr']].value, str) and wf[h][c['addr']].value.startswith('='):
+                omitidas.append([c['code'], f'{h}!{c["addr"]}', 'en el Anexo es una fórmula'])
+            elif _num(v):
+                por_fila.setdefault((h, r), {})[col] = v
+            elif isinstance(v, str) and v.startswith('='):
+                al_recalcular.add(c['code'])
+                omitidas.append([c['code'], f'{h}!{c["addr"]}', 'es una fórmula: pasa al recalcular'])
+            else:
+                omitidas.append([c['code'], f'{h}!{c["addr"]}', 'vacía o texto: no se pasa'])
+        edits, antes, lineas = {}, {}, []
+        for (h, r), cambios in sorted(por_fila.items()):
+            fila = {col: wv[h][f'{col}{r}'].value for col in COLS}
+            h0, cambio = fila['H'], False
+            for col in COLS:
+                cel = f'{col}{r}'
+                if isinstance(wf[h][cel].value, str) and wf[h][cel].value.startswith('='):
+                    continue
+                if col in cambios:
+                    nuevo = cambios[col]
+                elif cambio and col in 'JLNP':                 # aguas abajo de lo editado: se rehace
+                    prev, dfl = fila[chr(ord(col) - 2)], fila[chr(ord(col) - 1)]
+                    if not (_num(prev) and _num(dfl)):
+                        continue
+                    nuevo = prev * (1 - dfl)
+                else:
+                    continue
+                if not _igual(fila[col], nuevo):
+                    antes.setdefault(h, {})[cel] = fila[col]
+                    edits.setdefault(h, {})[cel] = nuevo
+                    fila[col], cambio = nuevo, True
+            if cambio:
+                lineas.append([h, r, wv[h][f'D{r}'].value, h0, fila['H']])
+        if edits:
+            self._escribir(path, edits, f'edición {entrada.get("label") or entrada.get("id") or ""}'.strip(),
+                           sorted({c['code'] for c in entrada['cells'] if self._en_bloque(c['code'], c['sheet'], c['addr'])}))
+            if entrada.get('id'):                             # sin id: el MdC no cambió, no hay qué deshacer allí
+                reg = self.ws._load_json(DESHACER_JSON, {}) or {}
+                reg[entrada['id']] = {'anexo': os.path.basename(path), 'antes': antes, 'despues': edits}
+                self.ws._save_json(DESHACER_JSON, dict(list(reg.items())[-500:]))
+        return {'celdas': sum(len(v) for v in edits.values()), 'lineas': lineas, 'omitidas': omitidas,
+                'al_recalcular': sorted(al_recalcular)}
+
+    def deshacer_edicion(self, eid, rehacer=False):
+        """Al deshacer (o rehacer) una edición del MdC que se pasó al Anexo, el Anexo vuelve a como estaba (o a la
+        edición). Solo las celdas que nadie tocó después; las demás se informan."""
+        reg = self.ws._load_json(DESHACER_JSON, {}) or {}
+        e = reg.get(eid)
+        if not e:
+            return None
+        confirmar_anexo(self.ws)
+        path = self.ruta()
+        if os.path.basename(path) != e['anexo']:
+            return {'celdas': 0, 'aviso': 'el Anexo del proyecto cambió: no se tocó'}
+        de, a = (e['antes'], e['despues']) if rehacer else (e['despues'], e['antes'])
+        wv = openpyxl.load_workbook(path, data_only=True)
+        edits, tocadas = {}, []
+        for h, celdas in a.items():
+            for cel, v in celdas.items():
+                if _igual(wv[h][cel].value, de[h][cel]):
+                    edits.setdefault(h, {})[cel] = v
+                else:
+                    tocadas.append(f'{h}!{cel}')
+        if edits:
+            self._escribir(path, edits, ('rehacer ' if rehacer else 'deshacer ') + eid, [])
+        return {'celdas': sum(len(v) for v in edits.values()), 'tocadas_despues': tocadas}
+
+    def _escribir(self, path, edits, motivo, bloques):
+        """Escribe en el Anexo (XML, sin tocar formato) con copia de seguridad en _retirados/<fecha>/."""
+        lote = base = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        k = 2
+        while os.path.exists(os.path.join(self.ws.orig_dir, AR.RETIRADOS, lote, os.path.basename(path))):
+            lote, k = f'{base}_{k}', k + 1                    # dos escrituras en el mismo segundo
+        rdir = os.path.join(self.ws.orig_dir, AR.RETIRADOS, lote)
+        os.makedirs(rdir, exist_ok=True)
+        shutil.copy2(path, os.path.join(rdir, os.path.basename(path)))
+        tmp = path + '.actualizando'
+        xlsx_io.write_package(path, tmp, edits, {})
+        os.replace(tmp, path)
+        hist = self.ws._load_json('anexo_historial.json', []) or []
+        hist.append({'fecha': lote, 'bloques': bloques, 'celdas': sum(len(v) for v in edits.values()),
+                     'motivo': motivo, 'respaldo': f'_retirados/{lote}/{os.path.basename(path)}'})
+        self.ws._save_json('anexo_historial.json', hist[-50:])

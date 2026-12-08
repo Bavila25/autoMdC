@@ -1,0 +1,54 @@
+/* Cambios automáticos (paquete.js): receta a la izquierda, situación / vista previa / resultado a la derecha */
+#paqueteView{background:var(--bg)}
+.pq{display:grid;grid-template-columns:minmax(440px,1fr) minmax(460px,1.05fr);gap:14px;align-items:start;max-width:1500px;margin:0 auto}
+.pq-izq,.pq-der{display:flex;flex-direction:column;gap:12px;min-width:0}
+.pq-der{position:sticky;top:0}
+.pq-titulo h1{margin:0 0 2px;font-size:18px}
+.pq-fila{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px}
+.pq-nombre{display:flex;align-items:center;gap:6px;flex:1;min-width:220px;font-weight:600}
+.pq-nombre input{flex:1;border:1px solid var(--line2);border-radius:6px;padding:5px 8px}
+.pq select{border:1px solid var(--line2);border-radius:6px;padding:4px 6px;background:#fff;font:inherit;max-width:100%}
+.pq-plantillas{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px}
+.pq-plantillas button{background:#f8fafc}
+.pq-in{width:74px;border:1px solid var(--line2);border-radius:5px;padding:3px 6px;text-align:right}
+.pq-in.w{width:120px}
+.pq-chips{display:inline-flex;flex-wrap:wrap;gap:4px}
+.pq-chip{padding:2px 9px;font-size:12px;border-radius:12px;border:1px solid var(--line2);background:#fff;color:var(--mut)}
+.pq-chip.on{background:var(--c);border-color:var(--c);color:#fff;font-weight:600}
+.pq-pals{display:flex;flex-direction:column;gap:8px}
+.pq-pal{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fbfcfd}
+.pq-pal-cab{display:flex;justify-content:space-between;align-items:center}
+.pq-hoy{margin-top:3px}
+.pq .lschips{display:inline-flex;flex-wrap:wrap;gap:3px}
+.pq .lschips .mini.on,.pq-ls .on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.pq .ipcs{display:inline-flex;gap:6px;flex-wrap:wrap}
+.pq .ipcs label{display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--mut)}
+.pq .ipcs input{width:56px;border:1px solid var(--line2);border-radius:4px;padding:2px 4px;text-align:right}
+.pq-modos{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.pq-modo{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:8px 10px}
+.pq-modo small{color:var(--mut);font-size:11px}
+.pq-modo.on{border-color:var(--acc);background:var(--acc2);box-shadow:inset 0 0 0 1px var(--acc)}
+.pq-ls input{width:64px}
+.pq-precios input{width:140px;border:1px solid var(--line2);border-radius:4px;padding:2px 6px;text-align:right}
+.pq .tog{margin-top:6px}
+.pq-acciones{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.pq-go{padding:8px 18px;font-size:14px}
+.pq-pasos{list-style:none;margin:6px 0 10px;padding:0;display:flex;flex-direction:column;gap:6px}
+.pq-pasos li{display:flex;gap:10px;align-items:flex-start}
+.pq-n{flex:none;width:22px;height:22px;border-radius:50%;background:var(--acc2);color:var(--acc);display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:12px}
+.pq-pasos.run .st-listo .pq-n{background:#dcfce7;color:#166534}
+.pq-pasos.run .st-corriendo .pq-n{background:var(--acc);color:#fff;animation:pqgira 1.2s linear infinite}
+.pq-pasos.run .st-error .pq-n{background:#fee2e2;color:var(--err)}
+.pq-pasos.run .st-omitido .pq-n,.pq-pasos.run .st-espera .pq-n{background:#f1f3f5;color:var(--mut)}
+@keyframes pqgira{to{transform:rotate(360deg)}}
+.pq-avisos{background:#fff7e6;color:#92400e;border-radius:8px;padding:7px 10px;font-size:12px;margin:8px 0;display:flex;flex-direction:column;gap:3px}
+.pq-det{margin-top:8px}
+.pq-det summary{cursor:pointer;font-size:12px;color:#374151}
+.pq-celdas{margin:4px 0 8px}
+.pq table.t{margin-top:8px}
+.pq table.t td .sw,.pq table.t th .sw{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}
+.pq .bar{margin:8px 0 2px;height:6px}
+.pq .bar>div{height:100%;background:var(--acc);transition:width .4s}
+.pq .warn{display:inline;padding:0 4px}
+@media (max-width:1050px){.pq{grid-template-columns:1fr}.pq-der{position:static}}
+.pq-ok{background:#ecfdf5;color:#065f46;border-radius:8px;padding:7px 10px;font-size:12px;margin:8px 0}
