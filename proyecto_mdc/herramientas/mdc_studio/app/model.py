@@ -109,7 +109,7 @@ def _hilos_indexado(n, tope=TOPE_LECTURA):
 
 def _tam_carpeta(d):
     n = 0
-    for raiz, _ds, fs in os.walk(d):
+    for raiz, _ds, fs in os.walk(xlsx_io.ruta_larga(d)):
         for f in fs:
             try:
                 n += os.path.getsize(os.path.join(raiz, f))
@@ -1330,7 +1330,7 @@ class Workspace:
                 d = os.path.realpath(v.get('dir') or '')
                 if d.startswith(base + os.sep) and os.path.isdir(d):
                     liberados += _tam_carpeta(d)
-                    shutil.rmtree(d, ignore_errors=True)
+                    shutil.rmtree(xlsx_io.ruta_larga(d), ignore_errors=True)   # rutas largas en Windows
             ids = {v['id'] for v in sobran}
             self.versions = [v for v in self.versions if v['id'] not in ids]
             self._save_json('versiones.json', self.versions)
