@@ -277,6 +277,30 @@ def compat_libreoffice(src, dst):
     return n
 
 
+ABS_PATH = re.compile(rb'<mc:AlternateContent[^>]*>\s*<mc:Choice Requires="x15ac">\s*<x15ac:absPath[^>]*/>\s*'
+                      rb'</mc:Choice>\s*</mc:AlternateContent>|<x15ac:absPath[^>]*/>')
+
+
+def sin_ruta_absoluta(src, dst):
+    """Copia para recalcular con Excel sin x15ac:absPath (la carpeta donde se guardó el libro por última vez).
+
+    Con esa marca Excel redirige los vínculos externos relativos a la carpeta de quien guardó el libro (p. ej. las
+    Descargas de otro usuario), descarta su caché al abrir y CalculateFull los deja en #REF!: en el Integral
+    PARAMETERS!L229 = [24]PARAMETERS!$L$229 llevaba ~3.000 errores hasta PRICING y los bloques del Anexo. Sin la
+    marca, Excel resuelve el vínculo junto al libro, no lo encuentra y conserva los valores en caché, como al abrirlo
+    a mano. Solo toca la copia. -> True si escribió dst (si el libro no trae la marca, no escribe nada)."""
+    with zipfile.ZipFile(src) as zin:
+        wbx = zin.read('xl/workbook.xml')
+        nuevo = ABS_PATH.sub(b'', wbx)
+        if nuevo == wbx:
+            return False
+        with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as zout:   # Excel lo reescribe al guardar
+            for it in zin.infolist():
+                zout.writestr(it, nuevo if it.filename == 'xl/workbook.xml' else zin.read(it.filename),
+                              compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
+    return True
+
+
 def write_package(src, dst, edits_by_sheet, translated_by_sheet):
     """Copia src -> dst aplicando cambios. edits_by_sheet: {hoja: {addr: contenido}}."""
     paths = sheet_xml_paths(src)

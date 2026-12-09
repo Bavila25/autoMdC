@@ -1,5 +1,5 @@
-"""El "libro" en MdC Studio: las herramientas CLI (revisar_libro, propagar_cambios, generar_anexo7,
-trazabilidad) expuestas a la app. La lógica no se reescribe: se importa de herramientas/.
+"""El "libro" en MdC Studio: las herramientas CLI (revisar_libro, propagar_cambios, generar_anexo7)
+expuestas a la app. La lógica no se reescribe: se importa de herramientas/.
 
 - Una tarea a la vez, en segundo plano, con bitácora que la interfaz consulta.
 - Fuente de los MdC: los originales (lo que subió el usuario) o una versión guardada y recalculada.
@@ -26,7 +26,6 @@ if HERR not in sys.path:
 import revisar_libro as RL      # noqa: E402
 import propagar_cambios as PC   # noqa: E402
 import generar_anexo7 as GA     # noqa: E402
-import trazabilidad as TZ       # noqa: E402
 
 CODIGOS = list(RL.MDC)          # IND, BLQ, B12, B13, B23, T123
 # Nombre corto del servicio (solo para mostrar; el código interno no cambia)
@@ -412,27 +411,6 @@ class Libro:
                                      'pendientes': [list(map(_js, x)) for x in v['pendientes']]})
         self.guardar('anexo', data)
         self._log(f'Anexo: {len(data["cambios"])} cambios, {len(data["negativos"])} filas con deflactor negativo')
-
-    # ================================================================== 3. Trazabilidad
-    def trazar(self, fuente):
-        self.lanzar('trazabilidad', self._trazar, fuente)
-
-    def _trazar(self, fuente):
-        files = self.archivos(fuente)
-        R, D = [], []
-        for cod in TZ.BLOQUE:
-            self._log(f'trazando {cod}…')
-            r, d = TZ.trazar(cod, files[cod])
-            R += r; D += d
-        outdir = os.path.join(self.ws.out_dir, f'trazabilidad_{_ts()}')
-        os.makedirs(outdir, exist_ok=True)
-        rep = os.path.join(outdir, 'trazabilidad.xlsx')
-        TZ.escribir_reporte(R, D, rep)
-        data = {'fecha': now_iso(), 'fuente': fuente or 'originales', 'reporte': rep,
-                'cab_resumen': TZ.RESUMEN_CAB, 'cab_detalle': TZ.DETALLE_CAB,
-                'resumen': [[_js(x) for x in r] for r in R], 'detalle': [[_js(x) for x in d] for d in D]}
-        self.guardar('trazabilidad', data)
-        self._log(f'{len(R)} líneas trazadas · {sum(1 for x in R if x[-1] != "OK")} controles a revisar')
 
     # ================================================================== aviso de sincronía al editar
     def sincronia(self, sheet, entry):

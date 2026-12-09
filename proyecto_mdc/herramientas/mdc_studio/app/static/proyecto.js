@@ -1,7 +1,8 @@
 /* MdC Studio · pantalla previa: el proyecto, sus archivos y «✨ Crear MdC nuevo» (copia exacta o desde cero).
    Se abre al iniciar (se puede desactivar) y con el botón «📁 Proyecto».
    Rescatada de otra copia de MdC Studio (RESCATE_VISTA_GESTION_PROYECTOS.md) y adaptada a esta versión:
-   «Agregar o quitar MdC» abre la vista Archivos; códigos Ver2.0 (IND = Independiente); recálculo con LibreOffice. */
+   «Agregar o quitar MdC» activa aquí mismo el modo gestión (subir, reemplazar, retirar, eliminar, vaciar retirados);
+   códigos Ver2.0 (IND = Independiente); recálculo con LibreOffice. */
 'use strict';
 function openUpload() { $('#launch').hidden = true; clearInterval(LN.poll); LN.poll = null; setView('archivos'); }
 function download(url) { const a = document.createElement('a'); a.href = url; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); }
@@ -74,24 +75,38 @@ function lnPintar() {
       <div class="ar-fn">${esc(lnCorto(a.file))}</div>
       <div class="ar-mt">${lnMb(a.mb)} · ${esc(lnFecha(a.fecha))}</div>
       ${marcas ? `<div class="ar-bs">${marcas}</div>` : ''}
+      ${LN.gestion ? `<div class="ar-bs ar-gacts">${lnBotonesGestion(a)}</div>` : ''}
     </div>`;
   };
-  const cajon = c => `<details class="ar-drawer" ${c.abierto ? 'open' : ''}>
+  const cajon = c => `<details class="ar-drawer" ${c.abierto || LN.gestion ? 'open' : ''}>
       <summary class="ar-dh"><span class="ar-tab">${esc(c.tab)}</span><b>${esc(c.titulo)}</b><span class="hint">${esc(c.desc)}</span>
         <span class="ar-n">${c.items.length}</span></summary>
-      <div class="ar-files">${c.items.length ? c.items.map(ficha).join('') : `<div class="hint ar-vacio">${esc(c.vacio || 'Vacío')}</div>`}</div>
+      <div class="ar-files">${c.items.length ? c.items.map(ficha).join('') : `<div class="hint ar-vacio">${esc(c.vacio || 'Vacío')}</div>`}
+        ${LN.gestion && c.subir ? `<button class="ar-add" data-gsubir="${c.subir === 'comparar' ? 'comparar' : ''}" title="Subir uno o varios xlsx a este cajón">＋ Subir ${c.subir === 'comparar' ? 'para comparar' : 'aquí'}</button>` : ''}</div>
     </details>`;
-  const ret = d.retirados.length ? `<details class="ar-drawer ar-ret">
-      <summary class="ar-dh"><span class="ar-tab">🗃</span><b>Retirados de la revisión</b><span class="hint">no se leen ni se editan; para recuperar uno, descárguelo y vuelva a subirlo en Archivos</span><span class="ar-n">${d.retirados.length}</span></summary>
+  const ret = d.retirados.length ? `<details class="ar-drawer ar-ret" ${LN.gestion ? 'open' : ''}>
+      <summary class="ar-dh"><span class="ar-tab">🗃</span><b>Retirados de la revisión</b><span class="hint">no se leen ni se editan; para recuperar uno, descárguelo y vuelva a subirlo</span><span class="ar-n">${d.retirados.length}</span></summary>
+      ${LN.gestion ? `<div class="ar-retbar"><span class="hint">${d.retirados.length} archivo(s) · ${lnMb(Math.round(d.retirados.reduce((s, r) => s + (+r.mb || 0), 0) * 10) / 10)} · incluye las copias del Anexo que se guardan antes de cada cambio</span>
+        <button class="mini peligro" id="lnVaciar" title="Borra para siempre todos los retirados">🗑 Vaciar retirados</button></div>` : ''}
       <div class="ar-files">${d.retirados.map(r => `<div class="ar-card ret" title="${esc(r.file)}"><div class="ar-ico ref">XLSX</div>
         <div class="ar-nm">${esc(lnCorto(r.file))}</div><div class="ar-mt">${lnMb(r.mb)} · ${esc(lnFecha(r.fecha))}</div>
-        <div class="ar-mt">retirado el ${esc(r.lote)}</div><div class="ar-bs"><button class="mini" data-dlr="${esc(r.ruta)}">⬇ Descargar</button></div></div>`).join('')}</div></details>` : '';
+        <div class="ar-mt">retirado el ${esc(r.lote)}</div>${r.unica ? '<div class="ar-bs"><span class="ar-b pe" title="Ese MdC o Anexo ya no está en el proyecto: esta es su última copia">⚠ única copia</span></div>' : ''}<div class="ar-bs"><button class="mini" data-dlr="${esc(r.ruta)}">⬇ Descargar</button>
+        <button class="mini peligro" data-gdel="${esc(r.ruta)}" title="Borrar para siempre">🗑 Eliminar</button></div></div>`).join('')}</div></details>` : '';
+  const gestion = LN.gestion ? `<div class="ar-gestion" id="lnDrop">
+      <div class="ar-gtop"><b>Agregar o quitar archivos</b>
+        <span class="hint">Arrastre aquí los xlsx/xlsm o</span> <button class="primary mini" id="lnElegir">Elegir archivos…</button>
+        <label class="tog" title="Para un Independiente anterior u otra versión: no reemplaza al actual ni entra al libro"><input type="checkbox" id="lnComparar"> solo para comparar</label>
+        <span class="ln-sp"></span><button class="mini" id="lnGestFin">✓ Listo</button></div>
+      <div class="hint">El escenario se reconoce por el nombre (Independiente, Bloques, EndUserCanales, EnduserInfra, CanalesInfra, Integra). Si ya hay uno del mismo
+        escenario o un Anexo, el anterior pasa a <b>Retirados</b>. En cada ficha: <b>Reemplazar</b>, <b>Retirar</b> (se puede recuperar) o <b>Eliminar</b> (para siempre).</div>
+      <div class="hint" id="lnUpMsg"></div>
+      <input type="file" id="lnFile" multiple accept=".xlsx,.xlsm" hidden></div>` : '';
   $('#lnMain').innerHTML = `
     <div class="ln-head">
       <input id="lnNombre" class="ln-title" value="${esc(p.nombre)}" title="Nombre del proyecto (clic para cambiarlo)">
       ${estado}
       <span class="ln-sp"></span>
-      <button id="lnArchivos" class="mini" title="Subir, reemplazar o retirar MdC y el Anexo (vista Archivos)">📥 Agregar o quitar MdC</button>
+      <button id="lnArchivos" class="mini${LN.gestion ? ' on' : ''}" title="Subir, reemplazar, retirar o eliminar MdC y el Anexo aquí mismo">${LN.gestion ? '✓ Terminar de gestionar' : '📥 Agregar o quitar MdC'}</button>
       <details class="ln-create-menu" id="lnCrearMenu">
         <summary class="ln-create-trigger">✨ Crear <span aria-hidden="true">▾</span></summary>
         <div class="ln-create-options" aria-label="Opciones para crear">
@@ -102,7 +117,7 @@ function lnPintar() {
     </div>
     <div class="ln-kpis">${kpi(p.mdc, 'MdC en revisión')}${kpi(p.cambios, `cambios (${p.celdas} celdas)`)}${kpi(p.versiones, 'versiones guardadas')}${kpi(p.anexos, 'Anexo 7 generados')}${p.retirados ? kpi(p.retirados, 'retirados') : ''}</div>
     <div class="ar-layout">
-      <div class="ar-cab">${cajones.map(cajon).join('')}${ret}
+      <div class="ar-cab">${gestion}${cajones.map(cajon).join('')}${ret}
         ${d.archivos.length ? '' : '<p class="hint">No hay MdC: súbalos con «📥 Agregar o quitar MdC».</p>'}</div>
       <aside class="ar-det" id="arDet"></aside>
     </div>`;
@@ -125,7 +140,8 @@ function lnPintar() {
   $('#lnCrear').onclick = () => { $('#lnCrearMenu').open = false; lnCrear(); };
   $('#lnNuevoProyecto').onclick = () => { $('#lnCrearMenu').open = false; lnCrearProyecto(); };
   $('#lnLeft').querySelectorAll('[data-project-id]').forEach(b => b.onclick = () => { if (!b.classList.contains('on')) lnAbrirProyecto(b.dataset.projectId); });
-  $('#lnArchivos').onclick = () => { LN.cambio = true; openUpload(); };
+  $('#lnArchivos').onclick = () => { LN.gestion = !LN.gestion; lnPintar(); };
+  lnGestionEnlazar($('#lnMain'));
   $('#lnMain').querySelectorAll('[data-dlr]').forEach(b => b.onclick = ev => { ev.stopPropagation(); download('/api/archivos/descargar?file=x.xlsx&retirado=' + encodeURIComponent(b.dataset.dlr)); });
 }
 function lnNombre(a) {
@@ -211,7 +227,10 @@ function lnCajones(d) {
   out.push({ tab: '⇄', titulo: 'Para comparar', desc: 'versiones anteriores (p. ej. el Indep anterior) y el Dimensionado de Mesa: no entran al libro', items: comparar,
     vacio: 'Suba en Archivos con «solo para comparar» un Independiente anterior u otra versión; el Dimensionado (.xlsm) se reconoce solo' });
   if (apoyo.length) out.push({ tab: '📎', titulo: 'Libros de apoyo', desc: 'no son MdC ni Anexo (p. ej. dimensionado de Mesa)', items: apoyo });
-  out.forEach(c => { c.abierto = c.items.length > 0 || c.tab === '✨'; });
+  out.forEach(c => {
+    c.abierto = c.items.length > 0 || c.tab === '✨';
+    c.subir = c.tab === '⇄' ? 'comparar' : ['02', '03', '04', '05', 'A7', '📎'].includes(c.tab) ? 'libro' : '';   // «＋ Subir» en modo gestión
+  });
   return out;
 }
 
@@ -241,12 +260,117 @@ function lnDetalle() {
       ${a.code ? '<button class="primary mini" id="arCrear">✨ Crear MdC a partir de este</button>' : ''}
       ${a.comparar || a.tipo === 'dimensionado' || a.code ? '<button class="mini" id="arComp">⇄ Comparar</button>' : ''}
       <button class="mini" id="arDl">⬇ Descargar</button>
-      <button class="mini" id="arGest" title="Reemplazar o retirar (vista Archivos)">📥 Gestionar</button>
-    </div>`;
+    </div>
+    <div class="ar-acts ar-gacts" style="margin-top:6px">${lnBotonesGestion(a)}</div>`;
   if ($('#arCrear')) $('#arCrear').onclick = () => lnCrear(a.file);
   $('#arDl').onclick = () => download('/api/archivos/descargar?file=' + encodeURIComponent(a.file) + (a.comparar ? '&comparar=1' : ''));
   if ($('#arComp')) $('#arComp').onclick = () => { $('#launch').hidden = true; clearInterval(LN.poll); LN.poll = null; setView('comparar'); };
-  $('#arGest').onclick = () => { LN.cambio = true; openUpload(); };
+  lnGestionEnlazar(box);
+}
+
+/* ---------------------------------------------------------------- gestionar archivos aquí mismo (sin ir a la vista Archivos) */
+function lnBotonesGestion(a) {
+  const f = esc(a.file), c = a.comparar ? '1' : '';
+  return `<button class="mini" data-g="reemplazar" data-gf="${f}" data-gc="${c}" title="Subir otra versión; esta pasa a Retirados">⇅ Reemplazar</button>
+    <button class="mini" data-g="retirar" data-gf="${f}" data-gc="${c}" data-greg="${a.cambios || 0}" title="Sacarlo del libro; queda en Retirados y se puede recuperar">↩ Retirar</button>
+    <button class="mini peligro" data-g="eliminar" data-gf="${f}" data-gc="${c}" data-greg="${a.cambios || 0}" title="Borrarlo para siempre del equipo">🗑 Eliminar</button>`;
+}
+
+function lnGestionEnlazar(root) {
+  root.querySelectorAll('[data-g]').forEach(b => b.onclick = ev => {
+    ev.stopPropagation();
+    const { g, gf, gc, greg } = b.dataset;
+    if (g === 'reemplazar') lnElegir(files => lnSubir(files, !!gc, gf), false);
+    else if (g === 'retirar') lnRetirar(gf, !!gc, +greg);
+    else lnEliminar(gf, gc ? 'comparar' : '', +greg);
+  });
+  root.querySelectorAll('[data-gsubir]').forEach(b => b.onclick = ev => { ev.stopPropagation(); lnElegir(files => lnSubir(files, b.dataset.gsubir === 'comparar')); });
+  root.querySelectorAll('[data-gdel]').forEach(b => b.onclick = ev => { ev.stopPropagation(); lnEliminar(b.dataset.gdel, 'retirado', 0); });
+  const vac = root.querySelector('#lnVaciar');
+  if (vac) vac.onclick = async () => {
+    const uni = LN.d.retirados.filter(r => r.unica), n = LN.d.retirados.length - uni.length;
+    if (!n) return toast('Solo quedan las últimas copias de MdC o Anexos que ya no están en el proyecto; para borrarlas use «Eliminar» en cada una.', true);
+    if (!confirm(`¿Borrar para siempre ${n} archivo(s) de Retirados?\n\nSon los MdC reemplazados o retirados y las copias del Anexo de antes de cada cambio. No se pueden recuperar.\nLos MdC y el Anexo actuales no se tocan.`
+      + (uni.length ? `\n\nSe conservan ${uni.length} archivo(s) que son la última copia de un MdC o Anexo que ya no está en el proyecto (marcados «⚠ única copia»).` : ''))) return;
+    try { const r = await api('/api/archivos/vaciar-retirados', { method: 'POST' }); toast(`Retirados vaciados: ${r.archivos} archivo(s)` + (r.conservados.length ? ` · ${r.conservados.length} única(s) copia(s) conservada(s)` : '')); await lnCargar(); }
+    catch (e) { toast(e.message, true); }
+  };
+  if (root.id !== 'lnMain') return;
+  const drop = root.querySelector('#lnDrop');
+  if (!drop) { root.ondragover = root.ondragleave = root.ondrop = null; return; }
+  const comp = () => !!($('#lnComparar') && $('#lnComparar').checked);
+  root.querySelector('#lnElegir').onclick = () => lnElegir(files => lnSubir(files, comp()));
+  root.querySelector('#lnGestFin').onclick = () => { LN.gestion = false; lnPintar(); };
+  // en modo gestión toda la pantalla recibe archivos (así el navegador no los abre si caen fuera del recuadro)
+  root.ondragover = ev => { ev.preventDefault(); drop.classList.add('on'); };
+  root.ondragleave = ev => { if (!root.contains(ev.relatedTarget)) drop.classList.remove('on'); };
+  root.ondrop = ev => { ev.preventDefault(); drop.classList.remove('on'); lnSubir([...ev.dataTransfer.files], comp()); };
+}
+
+function lnElegir(cb, varios = true) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.xlsx,.xlsm'; inp.multiple = varios;
+  inp.onchange = () => { if (inp.files.length) cb([...inp.files]); };
+  inp.click();
+}
+
+/* Sube a originales/ (o a _comparar). reemplaza: archivo que debe salir (pasa a Retirados) si la subida no lo reemplazó sola. */
+async function lnSubir(files, comparar, reemplaza = null) {
+  files = files.filter(f => /\.(xlsx|xlsm)$/i.test(f.name));
+  if (!files.length) return toast('Solo se aceptan archivos .xlsx o .xlsm', true);
+  let aviso = `Se subirán ${files.length} archivo(s):\n` + files.map(f => '  · ' + f.name).join('\n');
+  aviso += comparar ? '\n\nSolo para comparar: no reemplazan a ningún MdC ni entran al libro.'
+    : reemplaza ? `\n\nReemplaza a «${reemplaza}», que pasa a Retirados (se puede recuperar).`
+      : '\n\nSi ya hay uno del mismo escenario (o un Anexo), el anterior pasa a Retirados.';
+  const sel = LN.d.archivos.find(a => a.file === reemplaza);
+  if (sel && sel.cambios) aviso += `\n\nOjo: «${reemplaza}» tiene ${sel.cambios} celda(s) en el registro; si el nuevo es del mismo escenario, esos cambios se aplicarán sobre él.`;
+  if (!confirm(aviso)) return;
+  const fd = new FormData();
+  files.forEach(f => fd.append('files', f, f.name));
+  if (comparar) fd.append('comparar', '1');
+  if (reemplaza) fd.append('reemplaza', reemplaza);       // el servidor lo retira en la misma subida
+  const msg = $('#lnUpMsg');
+  if (msg) msg.textContent = 'Subiendo…'; else toast('Subiendo…');
+  try {
+    const r = await fetch('/api/archivos/subir', { method: 'POST', body: fd });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    LN.cambio = true;
+    const rep = j.recibidos.flatMap(x => x.reemplaza);
+    toast(`Recibidos ${j.recibidos.length} archivo(s)` + (rep.length ? ` · ${rep.length} a Retirados` : ''));
+    LN.sel = j.recibidos[0] ? j.recibidos[0].file : LN.sel;
+  } catch (e) { toast(e.message, true); }
+  if (msg) msg.textContent = '';
+  await lnCargar();
+}
+
+async function lnRetirar(file, comparar, registro) {
+  let aviso = `¿Retirar «${file}»?\nSale del libro y queda en Retirados (se puede recuperar).`;
+  if (registro) aviso += `\n\nTiene ${registro} celda(s) en el registro: quedan guardadas, pero no se verán hasta volver a subir ese MdC.`;
+  if (!confirm(aviso)) return;
+  try { await api('/api/archivos/retirar', { method: 'POST', body: JSON.stringify({ file, comparar }) }); LN.cambio = true; toast(`«${lnCorto(file)}» a Retirados`); }
+  catch (e) { toast(e.message, true); }
+  await lnCargar();
+}
+
+/* Borrar para siempre. donde: '' (en el libro), 'comparar' o 'retirado' (file = '<lote>/<archivo>') */
+async function lnEliminar(file, donde, registro) {
+  const nombre = donde === 'retirado' ? file.split('/').slice(1).join('/') : file;
+  const a = donde === '' ? LN.d.archivos.find(x => x.file === file && !x.comparar) : null;
+  const r0 = donde === 'retirado' ? LN.d.retirados.find(x => x.ruta === file) : null;
+  const fuerte = (a && (a.tipo === 'mdc' || a.tipo === 'anexo')) || (r0 && r0.unica);   // no queda otra copia
+  let aviso = `¿Eliminar para siempre «${nombre}»?\nSe borra del equipo y no se puede recuperar.`;
+  if (r0 && r0.unica) aviso += '\n\n⚠ Es la ÚLTIMA copia de ese MdC o Anexo: el proyecto ya no lo tiene.';
+  if (donde !== 'retirado') aviso += '\n\nSi solo quiere sacarlo del libro y poder recuperarlo, use «Retirar».';
+  if (registro) aviso += `\n\nTiene ${registro} celda(s) en el registro: quedan guardadas, pero no se verán hasta volver a subir ese MdC.`;
+  const confirmar = fuerte ? confirmarEscribiendo(aviso) : (confirm(aviso) ? '' : null);
+  if (confirmar === null) return;
+  try {
+    const r = await api('/api/archivos/eliminar', { method: 'POST', body: JSON.stringify({ file, donde, confirmar }) });
+    if (donde !== 'retirado') LN.cambio = true;
+    toast(`«${lnCorto(r.file)}» eliminado`);
+  } catch (e) { toast(e.message, true); }
+  await lnCargar();
 }
 
 /* ---------------------------------------------------------------- ✨ Crear MdC nuevo */

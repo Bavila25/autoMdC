@@ -111,6 +111,7 @@ class Proyecto:
                              'hoja_anexo': None, 'origen': {'tipo': 'comparar'}})
         retirados = []
         ret = os.path.join(w.orig_dir, AR.RETIRADOS)
+        solo_copia = AR.unicas(w)
         if os.path.isdir(ret):
             for lote in sorted(os.listdir(ret), reverse=True):
                 d = os.path.join(ret, lote)
@@ -120,6 +121,7 @@ class Proyecto:
                     p = os.path.join(d, f)
                     st = os.stat(p)
                     retirados.append({'file': f, 'lote': lote, 'ruta': f'{lote}/{f}', 'mb': _mb(st.st_size),
+                                      'unica': f'{lote}/{f}' in solo_copia,
                                       'fecha': datetime.datetime.fromtimestamp(st.st_mtime).isoformat(timespec='seconds')})
         anexos = sum(1 for f in os.listdir(w.out_dir) if f.startswith('anexo_')) if os.path.isdir(w.out_dir) else 0
         m = self._meta()

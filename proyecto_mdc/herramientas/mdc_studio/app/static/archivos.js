@@ -1,6 +1,7 @@
 /* MdC Studio · vista Archivos: el usuario decide qué xlsx entran al espacio de trabajo.
    Los archivos quedan en workspace/originales (solo en su equipo, fuera de git).
-   Reemplazar o retirar nunca borra: el anterior se mueve a originales/_retirados/<fecha>/. */
+   Reemplazar o retirar no borra: el anterior se mueve a originales/_retirados/<fecha>/.
+   «Eliminar» y «Vaciar retirados» sí borran para siempre (con confirmación). */
 'use strict';
 
 const KB = n => n >= 1 << 20 ? NF2.format(n / (1 << 20)) + ' MB' : NF0.format(n / 1024) + ' KB';
@@ -46,7 +47,8 @@ async function renderArchivos() {
         <td><span class="badge ${a.tipo}">${TIPO[a.tipo] || a.tipo}</span></td><td>${esc_}</td>
         <td>${KB(a.bytes)}</td><td>${esc(a.modificado.replace('T', ' '))}</td>
         <td>${a.registro ? `${a.registro} celda(s)` : ''}</td>
-        <td><button class="mini" data-ret="${esc(a.file)}" data-reg="${a.registro || 0}">Retirar</button></td></tr>`;
+        <td style="white-space:nowrap"><button class="mini" data-ret="${esc(a.file)}" data-reg="${a.registro || 0}" title="Lo saca del libro y lo guarda en _retirados (se puede recuperar)">Retirar</button>
+          <button class="mini peligro" data-del="${esc(a.file)}" data-donde="" data-reg="${a.registro || 0}" data-fuerte="${a.tipo === 'mdc' || a.tipo === 'anexo' ? 1 : ''}" title="Lo borra para siempre del equipo">Eliminar</button></td></tr>`;
     }
     h += '</table></div>';
   }
@@ -57,14 +59,24 @@ async function renderArchivos() {
       <tr><th style="text-align:left">Archivo</th><th>Tipo</th><th>Escenario</th><th>Tamaño</th><th>Modificado</th><th></th></tr>`;
     for (const a of d.comparar) h += `<tr><td style="text-align:left;word-break:break-all">${esc(a.file)}</td><td><span class="badge ${a.tipo}">${TIPO[a.tipo] || a.tipo}</span></td>
       <td>${a.escenario ? esc(AL(a.escenario)) : ''}</td><td>${KB(a.bytes)}</td><td>${esc(a.modificado.replace('T', ' '))}</td>
-      <td><button class="mini" onclick="setView('comparar')">Comparar</button> <button class="mini" data-retc="${esc(a.file)}">Retirar</button></td></tr>`;
+      <td><button class="mini" onclick="setView('comparar')">Comparar</button> <button class="mini" data-retc="${esc(a.file)}">Retirar</button>
+      <button class="mini peligro" data-del="${esc(a.file)}" data-donde="comparar" title="Lo borra para siempre del equipo">Eliminar</button></td></tr>`;
     h += '</table></div></div>';
   }
   if (d.retirados.length) {
-    h += `<div class="card span12"><h2>Retirados <span class="sub">en originales/_retirados (para recuperar uno, vuelva a subirlo)</span></h2><div class="scroll"><table class="t">
-      <tr><th>Lote</th><th style="text-align:left">Archivo</th></tr>`;
-    for (const r of d.retirados) h += `<tr><td>${esc(r.lote)}</td><td style="text-align:left">${esc(r.file)}</td></tr>`;
-    h += '</table></div></div>';
+    const t = d.retirados_total || { archivos: d.retirados.length, bytes: 0, lotes: 0 };
+    h += `<div class="card span12"><h2>Retirados <span class="sub">${t.archivos} archivo(s) · ${KB(t.bytes)} en originales/_retirados (respaldos de lo reemplazado, retirado y del Anexo antes de cada escritura; para recuperar uno, descárguelo y vuelva a subirlo)</span>
+      <button class="mini peligro" id="vaciarRet" title="Borra para siempre todos los respaldos de _retirados">Vaciar retirados</button></h2><div class="scroll"><table class="t">
+      <tr><th>Lote</th><th style="text-align:left">Archivo</th><th>Tamaño</th><th></th></tr>`;
+    for (const r of d.retirados) {
+      const ref = `${r.lote}/${r.file}`;
+      h += `<tr><td>${esc(r.lote)}</td><td style="text-align:left;word-break:break-all">${esc(r.file)}${r.unica ? ' <span class="badge ambar" title="Ese MdC o Anexo ya no está en el proyecto: esta es su última copia">⚠ única copia</span>' : ''}</td><td>${r.bytes != null ? KB(r.bytes) : ''}</td>
+        <td style="white-space:nowrap"><a class="mini" href="/api/archivos/descargar?file=x.xlsx&retirado=${encodeURIComponent(ref)}" download>Descargar</a>
+        <button class="mini peligro" data-del="${esc(ref)}" data-donde="retirado" data-fuerte="${r.unica ? 1 : ''}" title="Lo borra para siempre del equipo">Eliminar</button></td></tr>`;
+    }
+    h += '</table></div>';
+    if (t.lotes > 20) h += `<div class="hint">Se muestran los 20 lotes más recientes de ${t.lotes}. «Vaciar retirados» borra todos menos las únicas copias.</div>`;
+    h += '</div>';
   }
   box.innerHTML = h + '</div>';
 
@@ -83,6 +95,33 @@ async function renderArchivos() {
     try { await api('/api/archivos/retirar', { method: 'POST', body: JSON.stringify({ file: b.dataset.retc, comparar: true }) }); renderArchivos(); }
     catch (e) { toast(e.message, true); }
   });
+  box.querySelectorAll('[data-del]').forEach(b => b.onclick = () => eliminarArchivo(b.dataset.del, b.dataset.donde, +(b.dataset.reg || 0), !!b.dataset.fuerte));
+  if ($('#vaciarRet')) $('#vaciarRet').onclick = async () => {
+    const t = d.retirados_total || {};
+    const uni = d.retirados.filter(r => r.unica).length;
+    if (!confirm(`¿Borrar para siempre los archivo(s) de _retirados (${t.archivos ?? ''} · ${KB(t.bytes || 0)})?\n\nSon los respaldos de archivos reemplazados o retirados y las copias del Anexo antes de cada cambio. No se pueden recuperar.\nLos MdC y el Anexo actuales no se tocan.`
+      + (uni ? `\n\nSe conservan ${uni} archivo(s) que son la última copia de un MdC o Anexo que ya no está en el proyecto («⚠ única copia»).` : ''))) return;
+    try { const r = await api('/api/archivos/vaciar-retirados', { method: 'POST' }); toast(`Retirados vaciados: ${r.archivos} archivo(s), ${KB(r.bytes)} liberados` + (r.conservados.length ? ` · ${r.conservados.length} única(s) copia(s) conservada(s)` : '')); renderArchivos(); }
+    catch (e) { toast(e.message, true); }
+  };
+}
+
+/* Eliminar para siempre (donde: '' = espacio de trabajo, 'comparar', 'retirado' con file = '<lote>/<archivo>') */
+async function eliminarArchivo(file, donde, registro, fuerte) {
+  const nombre = donde === 'retirado' ? file.split('/').slice(1).join('/') : file;
+  let aviso = `¿Eliminar para siempre «${nombre}»?\nSe borra del equipo y no se puede recuperar.`;
+  if (donde === 'retirado' && fuerte) aviso += '\n\n⚠ Es la ÚLTIMA copia de ese MdC o Anexo: el proyecto ya no lo tiene.';
+  if (donde === '') {
+    aviso += '\n\nSi solo quiere sacarlo del libro y poder recuperarlo, use «Retirar».';
+    if (registro) aviso += `\n\nTiene ${registro} celda(s) en el registro de cambios: quedan guardadas, pero no se verán hasta volver a subir ese MdC.`;
+  }
+  const confirmar = fuerte ? confirmarEscribiendo(aviso) : (confirm(aviso) ? '' : null);   // sin otra copia: escribir ELIMINAR
+  if (confirmar === null) return;
+  try {
+    const r = await api('/api/archivos/eliminar', { method: 'POST', body: JSON.stringify({ file, donde, confirmar }) });
+    toast(`«${r.file}» eliminado (${KB(r.bytes)})`);
+    if (r.reindexar) location.reload(); else renderArchivos();
+  } catch (e) { toast(e.message, true); }
 }
 
 function subirArchivos(files, d) {

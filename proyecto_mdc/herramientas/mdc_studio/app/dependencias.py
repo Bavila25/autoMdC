@@ -9,7 +9,6 @@
 """
 import collections
 import os
-import pickle
 import re
 
 from openpyxl.utils import column_index_from_string as CI, get_column_letter as GL
@@ -56,6 +55,39 @@ def referencias(formula, hoja_propia):
     return out
 
 
+DINAMICA = re.compile(r'INDIRECT|OFFSET', re.I)
+
+
+def construir(hojas):
+    """Grafo {'nodos', 'inv', 'dinamicas'} a partir de [(hoja, {addr: [contenido, valor]})] en el orden del libro."""
+    nodos, idn = [], {}
+    inv = collections.defaultdict(list)                    # (hoja, col) -> [(r0, r1, id)]
+    dinamicas = 0
+    for hoja, d in hojas:
+        for addr, (content, _v) in (d or {}).items():
+            f = content['array'] if isinstance(content, dict) else content
+            if not (isinstance(f, str) and f.startswith('=')):
+                continue
+            if DINAMICA.search(f):
+                dinamicas += 1
+            k = (hoja, addr)
+            i = idn.get(k)
+            if i is None:
+                i = idn[k] = len(nodos)
+                nodos.append(k)
+            for (h, c0, r0, c1, r1) in referencias(f, hoja):
+                if c1 - c0 > 300:
+                    continue
+                for c in range(c0, c1 + 1):
+                    inv[(h, c)].append((r0, r1, i))
+    return {'nodos': nodos, 'inv': dict(inv), 'dinamicas': dinamicas}
+
+
+def guardar(g, cp):
+    from .cachepk import guardar as _g
+    _g(g, cp)                                          # comprimido y atómico (puede haber otro proceso armándolo)
+
+
 class Grafo:
     def __init__(self, ws):
         self.ws = ws
@@ -65,34 +97,17 @@ class Grafo:
         ws = self.ws
         m = ws.by_code(code)
         cp = ws._cache_path(m['hash'], 'dependencias') if m.get('hash') else None
+        if cp:                                             # lo está armando el indexado en otro proceso: esperar
+            import time
+            t0 = time.time()
+            while getattr(ws, '_grafos_armando', False) and not os.path.exists(cp) and time.time() - t0 < 300:
+                time.sleep(.5)
         if cp and os.path.exists(cp):
-            with open(cp, 'rb') as fh:
-                return pickle.load(fh)
-        nodos, idn = [], {}
-        inv = collections.defaultdict(list)                # (hoja, col) -> [(r0, r1, id)]
-        dinamicas = 0
-        for hoja in ws._book_index(m):
-            d = ws._sheet(m, hoja) or {}
-            for addr, (content, _v) in d.items():
-                f = content['array'] if isinstance(content, dict) else content
-                if not (isinstance(f, str) and f.startswith('=')):
-                    continue
-                if re.search(r'INDIRECT|OFFSET', f, re.I):
-                    dinamicas += 1
-                k = (hoja, addr)
-                i = idn.get(k)
-                if i is None:
-                    i = idn[k] = len(nodos)
-                    nodos.append(k)
-                for (h, c0, r0, c1, r1) in referencias(f, hoja):
-                    if c1 - c0 > 300:
-                        continue
-                    for c in range(c0, c1 + 1):
-                        inv[(h, c)].append((r0, r1, i))
-        g = {'nodos': nodos, 'inv': dict(inv), 'dinamicas': dinamicas}
+            from .cachepk import leer
+            return leer(cp)
+        g = construir((hoja, ws._sheet(m, hoja)) for hoja in ws._book_index(m))
         if cp:
-            with open(cp, 'wb') as fh:
-                pickle.dump(g, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            guardar(g, cp)
         return g
 
     def grafo(self, code):

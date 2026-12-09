@@ -1,8 +1,8 @@
-/* MdC Studio · el libro: revisión, vínculos entre MdC, propagación desde el Independiente (IND),
-   Anexo 7 y trazabilidad. La lógica vive en herramientas/*.py; aquí solo se muestra y se decide. */
+/* MdC Studio · el libro: revisión, vínculos entre MdC, propagación desde el Independiente (IND)
+   y «Actualizar todo» (la vista Anexo 7 está en visor.js). La lógica vive en herramientas/*.py; aquí solo se muestra y se decide. */
 'use strict';
 
-const L = { estado: null, poll: null, origen: 'IND', forzar: new Set(), filtroProp: 'se propaga', filtroImp: true, traz: null, trazSel: null, trazFiltro: { mdc: '', q: '' } };
+const L = { estado: null, poll: null, origen: 'IND', forzar: new Set(), filtroProp: 'se propaga', filtroImp: true };
 
 /* ---------------------------------------------------------------- utilidades comunes */
 async function libroEstado() { L.estado = await api('/api/libro/estado'); return L.estado; }
@@ -200,7 +200,7 @@ function propagacionHtml(e, prop) {
     for (const [d, c] of Object.entries(prop.conteo)) h += `<tr><td><b>${esc(AL(d))}</b></td>${estados.map(x => `<td class="${c[x] && x.startsWith('conflicto') ? 'warn' : c[x] && x === 'se propaga' ? 'okc' : ''}">${c[x] || ''}</td>`).join('')}</tr>`;
     h += '</table></div>';
     const nconf = prop.filas.filter(f => f[3] === 'conflicto: valor propio del escenario').length;
-    h += `<div class="acc">${prop.registrado ? `<span class="badge verde">Registrado ${fechaCorta(prop.registrado.fecha)}: ${prop.registrado.entradas.length} entradas</span> <button onclick="setView('panel');setTimeout(()=>$('#registro')?.scrollIntoView(),300)">Ver registro</button>`
+    h += `<div class="acc">${prop.registrado ? `<span class="badge verde">Registrado ${fechaCorta(prop.registrado.fecha)}: ${prop.registrado.entradas.length} entradas</span> <button onclick="abrirRegistro()">Ver registro</button>`
       : `<button id="btnPropReg" class="primary">${textoRegistrar(prop)}</button>`}
       <span class="hint">Ver filas:</span> <select id="filtroProp" class="sel">${['todas', ...estados].map(x => `<option ${x === L.filtroProp ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
       ${nconf && !prop.registrado ? `<span class="hint">Hay ${nconf} conflictos: elija «conflicto: valor propio del escenario» para revisarlos y marcar los que deben tomar el valor de ${esc(po)}.</span>` : ''}</div>`;
@@ -231,7 +231,7 @@ function flujoHtml(e, f) {
       <span class="hint">${pend.length ? (e.libreoffice ? '≈ 5 min (recalcula con LibreOffice).' : 'Sin LibreOffice no se puede recalcular aquí.') : '≈ 30 s.'}</span></div>`;
   if (f) {
     h += `<h3>Última actualización ${fechaCorta(f.fecha)} · fuente ${esc(f.fuente)}</h3><ol class="pasosok">${f.pasos.map(p => `<li><b>${esc(p.paso)}</b> · ${esc(p.detalle)}</li>`).join('')}</ol>
-      <div class="acc">${desc(f.anexo_salida)} ${desc(f.registro)} <button onclick="setView('anexo')">Ver detalle en Anexo 7</button></div>`;
+      <div class="acc">${desc(f.anexo_salida)} ${desc(f.registro)} <button onclick="setView('anexo')">Ver el Anexo</button></div>`;
     h += '<div class="scroll"><table class="t"><tr><th>Bloque</th><th>Hoja del Anexo</th><th>Filas</th><th>Celdas actualizadas</th><th>Líneas con Fee A1 distinto</th><th>Variación Fee A1</th><th style="text-align:left">Mayores variaciones</th></tr>';
     for (const b of f.bloques) {
       const top = [...b.lineas].sort((x, y) => Math.abs(y.var || 0) - Math.abs(x.var || 0)).slice(0, 3);
@@ -256,156 +256,6 @@ function enlazarFlujo(e) {
   };
 }
 
-/* ================================================================ vista Anexo 7 */
-async function renderAnexo() {
-  const box = $('#anexoView');
-  if (!box.innerHTML) box.innerHTML = '<div class="empty">Cargando…</div>';
-  const [e, r, av] = await Promise.all([libroEstado(), resultado('anexo'), api('/api/anexo-vivo').catch(err => ({ error: err.message }))]);
-  const lo = S.estado && S.estado.recalculador === 'LibreOffice';
-  let h = '<div class="pgrid">';
-  h += anexoVivoHtml(av);
-  h += `<div class="card span12"><h2>Generar una copia del Anexo 7 <span class="sub">archivo nuevo en salida/ (el del proyecto no se toca), con verificación opcional</span></h2>
-    <div class="form">
-      <label>Anexo base <select id="axBase" class="sel">${e.anexos.map(a => `<option>${esc(a)}</option>`).join('') || '<option value="">— suba el Anexo en Archivos —</option>'}</select></label>
-      <label>Fuente de los MdC ${fuenteSelect('axFuente')}</label>
-      <label>Deflactores negativos <select id="axDefl" class="sel"><option value="informar">Informar (no tocar)</option><option value="cero">Llevar a 0% y rehacer J/L/N/P (decisión comercial)</option></select></label>
-      <label class="tog"><input type="checkbox" id="axVerif" ${lo ? 'checked' : 'disabled'}> Verificar con LibreOffice ${lo ? '(≈ 1 min)' : '(no instalado)'}</label>
-    </div>
-    <div class="acc"><button id="axRevisar" ${ocupado() || !e.anexos.length ? 'disabled' : ''}>Revisar (sin escribir)</button>
-      <button id="axGenerar" class="primary" ${ocupado() || !e.anexos.length ? 'disabled' : ''}>Generar Anexo 7</button>
-      <span class="hint">El Anexo base no se modifica: se escribe una copia en salida/anexo_&lt;fecha&gt;/.</span></div>
-    <div class="tareaslot">${tareaHtml(['anexo'])}</div></div>`;
-  if (r) h += anexoResultadoHtml(r);
-  box.innerHTML = h + '</div>';
-  const go = solo => {
-    const deflactor = $('#axDefl').value;
-    if (deflactor === 'cero' && !confirm('Llevar a 0% los deflactores negativos baja el precio de los años siguientes respecto del MdC. Es una decisión comercial. ¿Continuar?')) return;
-    lanzar('/api/libro/anexo', { anexo: $('#axBase').value, fuente: $('#axFuente').value, deflactor, verificar: !solo && $('#axVerif').checked, solo_revisar: solo }, 'anexo');
-  };
-  enlazarAnexoVivo(av);
-  $('#axRevisar').onclick = () => go(true);
-  $('#axGenerar').onclick = () => go(false);
-}
-
-function anexoResultadoHtml(r) {
-  let h = `<div class="card span12"><h2>${r.solo_revisar ? 'Revisión' : 'Anexo generado'} · ${fechaCorta(r.fecha)} <span class="sub">base ${esc(r.anexo_base)} · fuente ${esc(r.fuente)} · deflactores: ${esc(r.deflactor)}</span></h2>`;
-  if (r.salida) h += `<div class="acc">${desc(r.salida)} ${desc(r.registro)}</div>`;
-  // chequeos
-  const ref = r.chequeos[0];
-  h += '<h3>Chequeos del libro</h3><div class="scroll"><table class="t"><tr><th>MdC</th><th>Margen C9:C18</th><th>Horas AE15</th><th>IPC L:N</th><th>IA</th><th>IPC vinculado</th></tr>';
-  for (const q of r.chequeos) {
-    const d = k => q.mdc !== ref.mdc && JSON.stringify(q[k]) !== JSON.stringify(ref[k]) ? 'dif' : '';
-    const iaD = q.mdc !== ref.mdc && ((q.ia === 'Sin IA') !== (ref.ia === 'Sin IA')) ? 'dif' : '';
-    h += `<tr><td><b>${esc(AL(q.mdc))}</b></td><td class="${d('margen')}">${q.margen.map(x => PCT.format(x)).join(', ')}</td><td class="${d('horas')}">${fmt(q.horas)}</td>
-      <td class="${d('ipc')}">${q.ipc.map(x => typeof x === 'number' ? PCT.format(x) : esc(x)).join(' / ')}</td><td class="${iaD}">${esc(q.ia)}</td><td class="${q.ipc_vinculado.length ? 'warn' : ''}">${esc(q.ipc_vinculado.join(', '))}</td></tr>`;
-  }
-  h += '</table></div>';
-  // cambios
-  const grupos = {};
-  for (const c of r.cambios) { const k = `${c[0]}|${c[6]}`; grupos[k] = (grupos[k] || 0) + 1; }
-  h += `<h3>Cambios ${r.solo_revisar ? 'propuestos' : 'aplicados'}: ${r.cambios.length}</h3>`;
-  if (r.cambios.length) {
-    h += `<p class="hint">${Object.entries(grupos).map(([k, n]) => `${esc(k.replace('|', ' · '))}: <b>${n}</b>`).join(' &nbsp; ')}</p>`;
-    h += '<details><summary>Detalle celda a celda</summary><div class="scroll tall"><table class="t"><tr><th>Hoja</th><th>MdC</th><th>Celda</th><th>ID</th><th style="text-align:left">Antes</th><th style="text-align:left">Después</th><th>Motivo</th></tr>';
-    for (const c of r.cambios) h += `<tr><td>${esc(c[0])}</td><td>${esc(AL(c[1]))}</td><td>${esc(c[2])}</td><td>${esc(c[3])}</td><td style="text-align:left" class="mono">${esc(typeof c[4] === 'number' ? fmt(c[4]) : c[4] ?? '')}</td><td style="text-align:left" class="mono">${esc(typeof c[5] === 'number' ? fmt(c[5]) : c[5] ?? '')}</td><td>${esc(c[6])}</td></tr>`;
-    h += '</table></div></details>';
-  } else h += '<p class="hint">El Anexo base ya coincide con los MdC.</p>';
-  // guardia de deflactores
-  const bloq = r.negativos.filter(x => x[5]);
-  h += `<h3>Guardia de deflactores <span class="sub">esto no es un error de la app: es la decisión pendiente §5.2</span></h3>
-    <p class="hint">Un <b>deflactor</b> es el % en que baja el fee de un año al siguiente: A2 = año 2 vs año 1 (columna <b>I</b> del Anexo), A3 (<b>K</b>), A4 (<b>M</b>), A5 (<b>O</b>).
-    Un deflactor <b>negativo</b> significa que el fee <b>sube</b> ese año. La plantilla exige que A2, A3 y A4 estén entre 0 % y 100 %; si no, la columna R no da «OK» y 01_Cobertura queda «Pendiente de tarifas».
-    A5 no se valida, pero la instrucción del Anexo dice «0 % si no hay reducción».</p>`;
-  if (!r.negativos.length) h += '<p class="badge verde">Sin deflactores negativos</p>';
-  else {
-    h += `<div class="kpis"><div class="kpi ${bloq.length ? 'bad' : ''}"><b>${bloq.length}</b> filas bloquean «Completo» (A2–A4 negativo)</div><div class="kpi"><b>${r.negativos.length - bloq.length}</b> filas con solo A5 negativo</div>
-      ${r.deflactor === 'cero' ? '<div class="kpi ok">Aplicado: negativos llevados a 0% con la cadena de fees rehecha</div>' : ''}</div>`;
-    const vals = r.negativos_valores || [];
-    const celda = (v, col) => typeof v === 'number' ? `<td class="${v < 0 ? 'neg' : ''}" title="columna ${col}">${PCT.format(v)}</td>` : '<td></td>';
-    h += '<div class="scroll"><table class="t"><tr><th>Hoja</th><th>MdC</th><th>Fila</th><th>ID</th><th style="text-align:left">Perfil</th><th>Fee A1 (H)</th><th>A2 (I)</th><th>A3 (K)</th><th>A4 (M)</th><th>A5 (O)</th><th>Efecto</th></tr>';
-    const filas = vals.length ? vals : r.negativos.map(x => ({ hoja: x[0], mdc: x[1], fila: x[2], id: x[3], bloquea: x[5] }));
-    for (const x of filas) h += `<tr class="${x.bloquea ? 'rowbad' : ''}"><td>${esc(x.hoja)}</td><td>${esc(AL(x.mdc))}</td><td>${x.fila}</td><td>${esc(x.id)}</td><td class="lab" style="text-align:left">${esc(x.perfil ?? '')}</td>
-      <td>${typeof x.H === 'number' ? fmt(x.H) : ''}</td>${celda(x.I, 'I')}${celda(x.K, 'K')}${celda(x.M, 'M')}${celda(x.O, 'O')}
-      <td>${x.bloquea ? badge('el fee sube en A2–A4 · bloquea «Completo»', 'rojo') : badge('el fee sube en A5', 'ambar')}</td></tr>`;
-    h += '</table></div><p class="hint">Opciones (las decide usted): llevarlos a 0% al generar (cambia el precio de los años siguientes), corregirlos en el MdC (curvas de FTE o sueldos que suben) o subir el Fee A1.</p>';
-  }
-  // verificación
-  const v = r.verificacion;
-  if (v) {
-    h += '<h3>Verificación (Anexo recalculado con LibreOffice)</h3>';
-    if (!v.disponible) h += '<p class="hint">LibreOffice no disponible: abra el Anexo en Excel para revisarlo.</p>';
-    else {
-      const ok = v.estados.length - v.pendientes.length;
-      h += `<div class="kpis"><div class="kpi ${v.errores.length ? 'bad' : 'ok'}"><b>${v.errores.length}</b> errores (#…)</div>
-        <div class="kpi ${v.g_mal.length ? 'bad' : 'ok'}"><b>${v.g_mal.length}</b> celdas G distintas de 08_Dotacion!H</div>
-        <div class="kpi ${v.pendientes.length ? 'bad' : 'ok'}"><b>${ok} de ${v.estados.length}</b> alcances «Completo» en 01_Cobertura</div></div>`;
-      if (v.pendientes.length) h += `<p class="hint">Pendientes: ${v.pendientes.map(p => `<b>${esc(p[0])}</b> ${p[1]}/${p[2]} líneas OK`).join(' · ')}</p>`;
-      if (v.errores.length) h += `<p class="hint">Errores: ${v.errores.slice(0, 10).map(x => esc(x.join(' '))).join(' · ')}</p>`;
-    }
-  }
-  if (r.avisos.length) h += `<h3>Avisos</h3><ul class="avisos">${r.avisos.map(a => `<li>${esc(a)}</li>`).join('')}</ul>`;
-  return h + '</div>';
-}
-
-/* ================================================================ vista Trazabilidad */
-async function renderTraz() {
-  const box = $('#trazView');
-  if (!box.innerHTML) box.innerHTML = '<div class="empty">Cargando…</div>';
-  const [e, r] = await Promise.all([libroEstado(), resultado('trazabilidad')]);
-  L.traz = r;
-  let h = `<div class="trazwrap"><div class="trazmain"><div class="card"><h2>Trazabilidad · de cada precio del Anexo hasta Dimensionamiento
-    <span class="sub">${r ? `trazado ${fechaCorta(r.fecha)} · fuente ${esc(r.fuente)}` : 'aún no trazado'}</span></h2>
-    <div class="acc">Fuente ${fuenteSelect('tzFuente')} <button id="tzGo" class="primary" ${ocupado() ? 'disabled' : ''}>Trazar los 6 MdC</button> ${r ? desc(r.reporte) : ''}
-    <span class="hint">≈ 10 s. Control: Fee A1 del bloque = PRICING.</span></div><div class="tareaslot">${tareaHtml(['trazabilidad'])}</div>`;
-  if (r) {
-    const malos = r.resumen.filter(x => x[14] !== 'OK').length;
-    h += `<div class="acc"><select id="tzMdc" class="sel"><option value="">Todos los MdC</option>${['IND', 'BLQ', 'B12', 'B13', 'B23', 'T123'].map(c => `<option value="${c}" ${c === L.trazFiltro.mdc ? 'selected' : ''}>${AL(c)}</option>`).join('')}</select>
-      <input id="tzQ" class="inp" placeholder="Buscar ID o perfil…" value="${esc(L.trazFiltro.q)}">
-      <span class="badge ${malos ? 'rojo' : 'verde'}">${r.resumen.length - malos}/${r.resumen.length} controles OK</span></div>
-      <div class="scroll tall"><table class="t sel" id="tzTabla"><tr><th>MdC</th><th>Hoja</th><th>Fila</th><th>Alcance</th><th>ID</th><th style="text-align:left">Perfil / concepto</th><th>Fee A1</th><th>Control</th></tr>`;
-    r.resumen.forEach((x, i) => {
-      if (L.trazFiltro.mdc && x[0] !== L.trazFiltro.mdc) return;
-      const q = L.trazFiltro.q.toLowerCase();
-      if (q && !(`${x[4]} ${x[5]}`.toLowerCase().includes(q))) return;
-      h += `<tr data-i="${i}" class="${i === L.trazSel ? 'on' : ''}"><td><b>${esc(AL(x[0]))}</b></td><td>${esc(x[1])}</td><td>${x[2]}</td><td>${esc(x[3])}</td><td>${esc(x[4])}</td><td style="text-align:left">${esc(x[5])}</td><td>${fmt(x[7])}</td><td>${x[14] === 'OK' ? '✓' : badge('REVISAR', 'rojo')}</td></tr>`;
-    });
-    h += '</table></div>';
-  }
-  h += `</div></div><aside class="trazdet card" id="tzDet">${r && L.trazSel != null ? trazDetalle(r, L.trazSel) : '<div class="empty">Elija una línea del Anexo para ver de dónde sale su precio.</div>'}</aside></div>`;
-  box.innerHTML = h;
-  $('#tzGo').onclick = () => lanzar('/api/libro/trazabilidad', { fuente: $('#tzFuente').value }, 'traz');
-  if (!r) return;
-  $('#tzMdc').onchange = ev => { L.trazFiltro.mdc = ev.target.value; renderTraz(); };
-  $('#tzQ').onchange = ev => { L.trazFiltro.q = ev.target.value; renderTraz(); };
-  box.querySelectorAll('#tzTabla tr[data-i]').forEach(tr => tr.onclick = () => {
-    L.trazSel = +tr.dataset.i;
-    box.querySelectorAll('#tzTabla tr.on').forEach(x => x.classList.remove('on')); tr.classList.add('on');
-    $('#tzDet').innerHTML = trazDetalle(r, L.trazSel); enlazarIr($('#tzDet'));
-  });
-  enlazarIr($('#tzDet'));
-}
-
-function trazDetalle(r, i) {
-  const x = r.resumen[i], [cod, hoja, fila, alc, id, perfil, serv, fee, pr, uds, dir, dist, mens, xv, ctrl] = x;
-  const det = r.detalle.filter(d => d[0] === cod && d[1] === hoja && d[2] === fila);
-  const esMesa = pr >= 93 && pr <= 98;
-  let h = `<h2>${esc(id)} · ${esc(perfil)}</h2><p class="hint">${esc(cod)} · ${esc(hoja)} fila ${fila} · alcance ${esc(alc)} · servicio ${esc(serv)}</p>`;
-  h += '<ol class="cadena">';
-  h += `<li><b>Anexo ${esc(hoja)}!H${fila}</b> Fee A1 = <b>${fmt(fee)}</b> <span class="hint">(valor pegado desde el MdC ${esc(AL(cod))}, ${irA(cod, hoja, 'H' + fila)})</span></li>`;
-  h += esMesa
-    ? `<li><b>PRICING!G${pr}</b> (bloque de Mesa) = ${fmt(xv)} ${ctrl === 'OK' ? '✓' : badge('≠ Anexo', 'rojo')} · ${irA(cod, 'PRICING', 'G' + pr)}${uds != null ? ` · unidades ${fmt(uds)}` : ''}</li>`
-    : `<li><b>PRICING fila ${pr}</b>: año 1 por unidad X = ${fmt(xv)} ${ctrl === 'OK' ? '✓' : badge('≠ Anexo', 'rojo')} · ${irA(cod, 'PRICING', 'X' + pr)}
-       <br><span class="hint">unidades W = ${fmt(uds)} · precio mensual F = ${fmt(mens)} = directo D ${fmt(dir)} + distribuido E ${fmt(dist)}</span></li>`;
-  h += `<li><b>${det.length} filas de detalle</b> que alimentan ese precio (PRICING → LS → Dimensionamiento):</li></ol>`;
-  h += '<div class="scroll"><table class="t"><tr><th>Aporte</th><th>PRICING</th><th>LS</th><th>Dim.</th><th style="text-align:left">Perfil (Dim E)</th><th>FTE</th><th>Tipo</th><th>Salario</th><th>Precio mensual</th></tr>';
-  for (const d of det) {
-    h += `<tr><td>${esc(d[5])}</td><td>${irA(cod, 'PRICING', 'B' + d[6])}</td><td>${d[7] && d[8] ? irA(cod, d[7], 'C' + d[8]) : '—'}</td>
-      <td>${d[9] ? irA(cod, 'Dimensionamiento', 'F' + d[9]) : '—'}</td><td style="text-align:left">${esc(d[11] ?? '')}</td><td>${fmt(d[12])}</td><td>${esc(d[13] ?? '')}</td><td>${fmt(d[14])}</td><td>${fmt(d[17])}</td></tr>`;
-  }
-  h += '</table></div><p class="hint">Los enlaces abren la celda en la grilla con ese MdC activo.</p>';
-  return h;
-}
-
 /* ================================================================ aviso de sincronía al editar el IND */
 function mostrarSincronia(sheet, items) {
   const bar = $('#syncbar');
@@ -426,55 +276,4 @@ function mostrarSincronia(sheet, items) {
       await afterEdit();
     } catch (e) { toast(e.message, true); }
   };
-}
-
-/* ---------------------------------------------------------------- Anexo del proyecto, vivo por bloque */
-function anexoVivoHtml(av) {
-  if (av.error) return `<div class="card span12"><h2>Anexo del proyecto</h2><p class="warn">${esc(av.error)}</p></div>`;
-  const sit = b => b.error ? badge(b.error, 'rojo')
-    : b.situacion === 'pendiente' ? badge(`${b.pendientes} cambio(s) sin recalcular`, 'ambar')
-    : b.celdas ? badge(`${b.celdas} celdas por actualizar`, 'azul') + (b.situacion === 'simulado' ? ' ' + badge('margen: precio exacto', 'verde') : '')
-    : badge('al día', 'verde');
-  const man = b => b.manuales ? ' ' + badge(`✋ ${b.manuales} fijada(s) a mano`, 'ambar') + ` <button class="mini" data-avlib="${b.code}" title="Esas celdas vuelven a salir del MdC en la próxima actualización">Liberar</button>` : '';
-  const porAct = av.bloques.filter(b => b.celdas && !b.error && b.situacion !== 'pendiente');
-  const pend = av.bloques.filter(b => b.situacion === 'pendiente');
-  let h = `<div class="card span12 flujocard"><h2>Anexo del proyecto <span class="sub">${esc(av.anexo)} · modificado ${fechaCorta(av.fecha)} · cada bloque sale de su MdC</span></h2>
-    <div class="acc"><button class="primary" id="avAct" ${porAct.length ? '' : 'disabled'}>Actualizar ${porAct.length ? porAct.map(b => esc(b.alias)).join(', ') : 'bloques cambiados'}</button>
-      <label class="tog" title="Al cambiar un MdC, su bloque se actualiza solo en el Anexo del proyecto (al instante si es el margen; si no, al terminar el recálculo)"><input type="checkbox" id="avAuto" ${av.auto ? 'checked' : ''}> Mantener el Anexo al día solo</label>
-      <button id="avEdit" title="Abre el Anexo del proyecto a todo el ancho para editarlo como en Excel">✎ Editar el Anexo</button>
-      <button class="mini" id="avVer">Ver el Anexo al lado</button><button class="mini" id="avExcel">Abrir en Excel</button></div>
-    ${pend.length ? `<p class="hint">⚠ ${pend.map(b => esc(b.alias)).join(', ')}: tiene cambios que todavía no se recalculan. ${av.recalculador ? `Se recalcula con ${esc(av.recalculador)} (casilla «Recalcular al editar» o botón Recalcular) y después se actualiza su bloque.` : 'No hay LibreOffice ni Excel con pywin32 para recalcular aquí: abra el MdC en Excel, guárdelo y use «Releer archivos».'}</p>` : ''}
-    <div class="scroll"><table class="t"><tr><th>Bloque</th><th>Hoja del Anexo</th><th>Filas</th><th>Estado</th><th style="text-align:left">Líneas que cambian (Fee A1)</th><th></th></tr>`;
-  for (const b of av.bloques) {
-    const top = b.lineas.slice(0, 3).map(l => `${esc(l[1])} ${fmt(l[2])} → <b>${fmt(l[3])}</b>${l[4] != null ? ` (${(l[4] > 0 ? '+' : '') + PCT.format(l[4])})` : ''}`).join(' · ');
-    h += `<tr><td><b>${esc(b.alias)}</b></td><td>${esc(b.hoja)}</td><td>${esc(b.filas)}</td><td>${sit(b)}${man(b)}</td>
-      <td class="lab" style="text-align:left">${top}${b.lineas.length > 3 ? ` · y ${b.lineas.length - 3} más` : ''}</td>
-      <td>${b.celdas && !b.error && b.situacion !== 'pendiente' ? `<button class="mini" data-avb="${b.code}">Actualizar</button>` : ''}</td></tr>`;
-  }
-  h += '</table></div>';
-  if (av.historial && av.historial.length) h += `<p class="hint">Últimas actualizaciones: ${av.historial.slice(0, 5).map(x => `${esc(x.fecha)} · ${esc(x.bloques.map(c => AL(c)).join(', '))} (${x.celdas} celdas)`).join(' · ')}. El Anexo anterior queda en originales/_retirados/.</p>`;
-  h += '<p class="hint">Lo que edite a mano en el Anexo y guarde «en el Anexo del proyecto» queda fijado (borde morado): la actualización por bloque no lo pisa hasta que lo libere.</p>';
-  h += '<p class="hint">Las fórmulas del Anexo (validación, 01_Cobertura) se recalculan al abrirlo en Excel.</p></div>';
-  return h;
-}
-function enlazarAnexoVivo(av) {
-  if (av.error) return;
-  const act = async codes => {
-    try {
-      const r = await api('/api/anexo-vivo/actualizar', { method: 'POST', body: JSON.stringify({ codes }) });
-      toast(r.hechos.length ? `Anexo actualizado: ${r.hechos.map(x => `${AL(x.code)} (${x.lineas} líneas)`).join(', ')}` : (r.mensaje || 'Nada que actualizar'));
-      renderAnexo();
-    } catch (e) { toast(e.message, true); }
-  };
-  $('#avAct').onclick = () => act(null);
-  document.querySelectorAll('[data-avb]').forEach(b => b.onclick = () => act([b.dataset.avb]));
-  $('#avAuto').onchange = async ev => { await api('/api/anexo-vivo/auto', { method: 'POST', body: JSON.stringify({ activo: ev.target.checked }) }); toast(ev.target.checked ? 'El Anexo se mantendrá al día con cada cambio de MdC' : 'Actualización automática del Anexo desactivada'); };
-  $('#avExcel').onclick = async () => { try { const r = await api('/api/abrir-excel', { method: 'POST', body: JSON.stringify({ id: 'mdc:' + av.anexo }) }); toast(r.mensaje); } catch (e) { toast(e.message, true); } };
-  const verAnexo = async ancho => { setView('hoja'); if (!P2.on) p2Toggle(true); await new Promise(r => setTimeout(r, 600)); const l = P2.libros.find(x => x.tipo === 'anexo'); if (l) await p2Abrir('lib:' + l.id, null); if (ancho !== !!P2.ancho) p2Ancho(ancho); };
-  $('#avVer').onclick = () => verAnexo(false);
-  $('#avEdit').onclick = () => verAnexo(true);
-  document.querySelectorAll('[data-avlib]').forEach(b => b.onclick = async () => {
-    if (!confirm(`Las celdas fijadas a mano del bloque ${AL(b.dataset.avlib)} volverán a salir de su MdC en la próxima actualización. ¿Liberar?`)) return;
-    try { const r = await api('/api/anexo-vivo/liberar', { method: 'POST', body: JSON.stringify({ code: b.dataset.avlib }) }); toast(`${r.liberadas} celda(s) liberada(s)`); renderAnexo(); } catch (e) { toast(e.message, true); }
-  });
 }

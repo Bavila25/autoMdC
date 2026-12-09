@@ -81,7 +81,7 @@ Los pares más cercanos son B13–B23 y B12–B23. BLQ y T123 se alejan sobre to
 
 ## 4. Hallazgos a resolver
 
-1. **T123: Dimensionamiento desplazado 4 columnas.** Faltan las columnas M:P en las filas 3-79, así que el modelo lee la tasa en el lugar de los meses, el «Mes 1» es en realidad el Mes 5 y la rampa de transición queda en 0. La app tiene un botón para corregirlo como cambios reversibles. Con la corrección, el Fee A1 de T123 baja en promedio ~1,2% (entre −2,0% y +3,3%).
+1. **T123: Dimensionamiento desplazado 4 columnas.** Faltan las columnas M:P en las filas 3-79, así que el modelo lee la tasa en el lugar de los meses, el «Mes 1» es en realidad el Mes 5 y la rampa de transición queda en 0. **Fuera de alcance por decisión del equipo:** la app solo lo informa en Hallazgos (se quitó el botón de corregir; la receta sigue en `fix_realign`). Con la corrección, el Fee A1 de T123 baja en promedio ~1,2% (entre −2,0% y +3,3%).
 2. **Supuesto de horas inconsistente.** IND usa 1.915/2.232 h y el resto 1.975,24 h. Hay que decidir cuál es el vigente: mueve todas las tarifas entre 6% y 18%.
 3. **Margen.** El input real es DASHBOARD!C9. La celda «Insert Margin here» (DASHBOARD!D6) no alimenta los precios.
 4. **RFP-05 Coordinador de Mesa Móvil.** Vale 4.229 PEN en IND/IND_1/B23 y ~1.080 PEN en BLQ/B12/B13 (cantidad 0,2 → 0). Validar.

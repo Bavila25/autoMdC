@@ -39,17 +39,31 @@ Los archivos que no son MdC (por ejemplo, la plantilla del Anexo 7) se ignoran.
 
 ## 3. Abrir
 
-- **Windows:** doble clic en `iniciar.bat`.
+- **Windows:** doble clic en `iniciar.bat`. La primera vez crea su propio entorno (`.venv`) con Python 3.13–3.10 si lo
+  encuentra (Python 3.14+ todavía no trae `lxml` listo para instalar) e instala las dependencias.
 - **Mac/Linux:** `./iniciar.sh`.
 - También con `python iniciar.py`.
 
-Se abre el navegador en http://127.0.0.1:8765. La primera vez lee todas las hojas de los 7 xlsx (1-2 minutos). Las siguientes veces usa el caché (`workspace/.cache`).
+Se abre el navegador en http://127.0.0.1:8765. Si ese puerto ya lo usa otra copia de MdC Studio, avisa cuál (su
+carpeta de trabajo) y se abre en el siguiente puerto libre; si es la misma carpeta, solo abre el navegador.
+
+La primera vez lee los MdC en paralelo (≈ 35 s con los 6 MdC Ver2.0; antes ≈ 95 s) y después, en segundo plano, arma
+los grafos de «¿Qué depende de esta celda?» (≈ 50 s más, sin frenar la app). Las siguientes veces usa el caché
+(`workspace/.cache`, también guarda la comparación entre MdC) y queda lista en menos de 1 s. `MDC_WORKERS=N` fija
+cuántos procesos usar (`1` = de a uno, para equipos con poca RAM: cada grafo usa ≈ 1 GB).
 
 ## 4. Cómo se trabaja
 
 **Barra de MdC**
-- **Ver**: elige qué MdC se muestra en la grilla. Contra ese MdC se calculan las Δ del panel.
+- **Ver**: elige qué MdC se muestra en la grilla.
 - **Editar en**: los MdC que reciben las ediciones de la barra ƒx, del pegado y de Supr. Botones *Todos* y *Solo el que veo*.
+- **Editar en · Anexo 7** (si el proyecto tiene Anexo): la misma edición pasa **al instante** al Anexo del proyecto.
+  - Aplica en la hoja del bloque de cada MdC marcado: 02_Servicios (Indep), 03_Bloques, 04_Combinaciones (EU+Can, EU+Inf, Can+Inf) y 05_Integral; solo columnas H:P (Fee A1, deflactores y fees A2..A5), misma fila.
+  - Un número va tal cual y rehace los fees siguientes de la fila como el Anexo: J = H·(1−I), L = J·(1−K), N = L·(1−M), P = N·(1−O).
+  - Una fórmula no se puede copiar al Anexo: pasa con su valor cuando ese MdC termina de recalcular.
+  - No se pisan las celdas que en el Anexo son fórmulas (p. ej. la columna G).
+  - Ctrl+Z / Ctrl+Y deshacen o rehacen también el Anexo. Antes de cada escritura queda una copia en `originales/_retirados/<fecha>/`.
+  - Si el MdC ya tenía ese valor (se editó antes sin «Anexo»), basta con volver a escribirlo con «Anexo» marcado.
 
 **Grilla**
 - Las pestañas son las mismas hojas del MdC. El número ámbar es la cantidad de celdas que difieren entre MdC; ✎ marca las celdas editadas.
@@ -73,7 +87,22 @@ Se abre el navegador en http://127.0.0.1:8765. La primera vez lee todas las hoja
     (sumar, restar, multiplicar, dividir: p. ej. copiar `1,05` y multiplicar sueldos); *saltar blancos*; *transponer*.
     Con operación, una fórmula queda `=(fórmula)*1,05`, el texto no cambia y la celda vacía cuenta como 0.
     Ctrl+Shift+V pega solo valores directo.
-  - Clic derecho en la grilla: cortar, copiar, pegar, pegado especial, vaciar, deshacer.
+  - Clic derecho en la grilla: cortar, copiar, pegar, pegado especial, operar, rellenar, seleccionar todo, vaciar, deshacer.
+  - **Muchas celdas a la vez**:
+    - Seleccionar: arrastrar o Shift+clic (un rango); **Ctrl+clic** o Ctrl+arrastrar agrega otra zona; clic en la
+      letra de una columna o el número de una fila la elige entera (arrastrar = varias; Ctrl y Shift igual);
+      **Ctrl+A** o clic en la esquina = toda la hoja; Esc vuelve a una celda.
+    - La celda activa es donde empezó la selección (como Excel): la muestran la dirección, ƒx y el inspector.
+    - Junto a ƒx se ven las celdas elegidas, el recuento, la suma y el promedio (del MdC que se ve).
+    - Escribir y **Enter** (o Ctrl+Enter) pone lo mismo en toda la selección, también en varias zonas; una fórmula
+      se ajusta a cada celda desde la activa (escribir `=H8+1` en R8:R10 deja `=H9+1` en R9…).
+    - **Ctrl+D / Ctrl+R** rellenan hacia abajo / a la derecha desde la primera fila / columna de cada zona (con una
+      sola fila, desde la de arriba). Cada MdC del ámbito se rellena desde **su propia** celda.
+    - Clic derecho → **Operar sobre la selección**: subir/bajar %, multiplicar, dividir, sumar, restar o poner un
+      valor. Por defecto salta las celdas vacías; en una fórmula queda `=(fórmula)*1,05`; resultado con 15 cifras
+      como Excel. Se recuerda la última operación.
+    - Supr vacía todas las zonas; copiar y cortar piden una sola zona; pegar una celda copiada llena todas las zonas.
+    - Tras editar, la selección se mantiene (se puede encadenar otra operación). Ctrl+Z deshace todo junto.
   - Ctrl+Z deshace la última edición de la sesión (hasta 100); el Registro guarda todas. Ctrl+Y (o Ctrl+Shift+Z)
     la rehace; una edición nueva borra lo que se podía rehacer, como en Excel.
   - Editar algo de lo que no depende ninguna fórmula ni nombre definido (comentarios, etiquetas, notas) no dispara
@@ -100,49 +129,55 @@ Se abre el navegador en http://127.0.0.1:8765. La primera vez lee todas las hoja
 **Fórmulas**: se escriben como las guarda Excel internamente, en inglés y con coma: `=SUM(A1:A3)`, `=IF(A1>0,1,0)`.
 Los números se pueden escribir `0,15`, `15%` o `1.234,5`.
 
-## 5. Panel de observabilidad
+## 5. Registro de cambios
 
-- **Indicadores clave** por MdC, con Δ% contra el MdC que estás viendo: margen, precio total, por año y mensual, precio/FTE, precios por vertical, FTE y supuestos de horas.
-  Se configuran en `workspace/indicadores.json` con hoja, celda, etiqueta y formato.
-- **Tarifas Fee A1 por perfil** (hoja 02_Servicios) en un mapa de calor: más caro (rojo) o más barato (verde).
-- **Hallazgos** automáticos. Por ejemplo, el desplazamiento de columnas del Integral, que tiene botón para corregirlo, y los supuestos de horas distintos.
-- **Dónde difieren** los MdC (por hoja) y **matriz de similitud** entre cada par.
-- **Registro de cambios**: quién, qué celda, antes y después, y en qué MdC. Cada cambio se puede deshacer y el registro se exporta a CSV.
+- El botón **Registro** (arriba) lista cada cambio: fecha, descripción, celdas (con enlace a la grilla), antes → después
+  y en qué MdC. Cada cambio se puede deshacer y el registro se exporta a CSV.
+- (El antiguo «Panel» —indicadores, hallazgos, mapa de tarifas, matriz de similitud— se retiró: el Simulador muestra
+  los precios por MdC y la grilla marca las diferencias.)
 
-## 6. Simulador (margen y parámetros)
+## 6. Simulador (margen y palancas)
 
-Pestaña **Simulador**: el operador cambia el margen y ve al instante cómo queda cada MdC, sin recalcular.
+Pestaña **Simulador**: probar «qué pasa si…» sin tocar el proyecto.
 
-- **Margen global** (campo, ±0,5 o barra) o **por línea de servicio** (LS1..LS10).
-  - La simulación es **exacta**: el precio de cada LS es `coste / (1 − margen − impuestos)`, así que todo se multiplica por `(1 − m₀ − t)/(1 − m₁ − t)`.
-  - Se verificó contra el MdC *Independiente_Mg25* y con recálculos reales: desviación ≤ 1e-12.
-- **Qué muestra:**
-  - **Resultado**: precio total actual → simulado por escenario, con el Integral destacado.
-  - **Resumen integrado por LS**: la misma tabla que la hoja «Resumen» del MdC (cada escenario cotiza solo sus LS), con totales en SOL y EUR.
-  - **Anexo 7 por modalidad**: Integral, Servicios, Bloques, B12, B13 y B23. Muestra Fee A1…A5 simulados y los deflactores de A2…A5, que no cambian con el margen.
-  - **Precio por año y variación %** por LS (INCOMES DETAIL).
-  - **Tasa por LS** por MdC: precio hora, jornada, mes/FTE y mensual.
-- **Registrar en MdC del ámbito**: escribe la convención del MdC Mg25.
-  - `DASHBOARD!D6` = margen y `C9 = =D6`.
-  - `C10:C18 = =$C$9`, o `=$D$6` si LS1 tiene margen propio.
-  - Las LS con margen propio quedan con su valor.
-- **Parámetros que cambiaron entre versiones del Independiente**: horas para la tasa, horas del MdC, Security año 5 (horas extra y movilidad) y tipo de cambio.
-  - Se registran con un solo valor para todos los MdC del ámbito.
-  - Las horas para la tasa re-enlazan a `$AE$15` las ~221 celdas que tenían el valor fijo.
-  - Requieren *Guardar versión* + *Recalcular*.
-  - Se agregan otros en `workspace/parametros.json`.
+- **Margen** global (campo, ±0,5 o barra) o **por línea de servicio** (LS1..LS10): simulación **exacta e instantánea**.
+  El precio de cada LS es `coste / (1 − margen − impuestos)`, así que todo se multiplica por `(1 − m₀ − t)/(1 − m₁ − t)`
+  (verificado: desviación ≤ 1e-12). «Aplicar al registro» escribe `DASHBOARD!D6` = margen, `C9 = =D6` y
+  `C10:C18 = =$C$9` (o `=$D$6` si LS1 tiene margen propio) en los MdC de «Editar en».
+- **Palancas** (cada una muestra su valor de hoy en cada MdC):
+  - **IPC** por año: `PARAMETERS!L229:Q229` (vacío = no cambia ese año).
+  - **Tasas por banda** ± %: `INDRA RATES`, columna E desde la fila 40 (cada perfil toma la de su banda).
+  - **Sueldos** ± %: Dimensionamiento columna I (filas 3-79), todas las LS o solo las marcadas. Los sueldos con
+    fórmula quedan `=(fórmula)*1,05`, salvo los que leen otro sueldo (ya suben con él).
+  - **FTE** ± %: Dimensionamiento F, H y la curva mensual S:CC (en las filas corridas del Integral, W:CG).
+  - **Horas para la tasa** (`CALCULA_TASA3!AE15`, re-enlaza las horas fijas a `$AE$15`), **horas/año del MdC**,
+    **tipo de cambio**, **interruptor de IA**, Security año 5. Se agregan palancas de una celda en
+    `workspace/parametros.json` (`[{"id", "label", "sheet", "cells": ["C12"]}]`).
+  - **▶ Simular**: recalcula con Excel (o LibreOffice) una copia de cada MdC de «Editar en» con sus ediciones y las
+    palancas (≈ 25 s - 4 min por MdC, dos a la vez). El proyecto no cambia. Los resultados de abajo pasan a mostrar
+    actual → simulado con las palancas, y el margen se sigue moviendo al instante encima.
+    Verificado: un escenario neutro reproduce el precio actual exacto (razón 1,000000000 en las 10 LS y las 35 líneas).
+  - **Aplicar al registro**: escribe las palancas en los MdC de «Editar en» (una entrada del Registro, reversible).
+- **Qué muestra**: precio total actual → simulado por escenario; resumen por LS (como la hoja «Resumen»), en SOL y EUR;
+  Anexo 7 por modalidad (Fee A1…A5 y deflactores; los que cambian con las palancas en ámbar); precio por año; tasa por LS.
 
 ## 7. Guardar y recalcular
 
-- **Guardar versión** escribe una copia de **cada** MdC en `workspace/salida/AAAAMMDD_hhmmss/` con los cambios del registro, más `registro_cambios.csv`.
+- **Guardar versión** escribe una copia de **cada** MdC en `workspace/salida/AAAAMMDD_hhmmss/` con los cambios del registro, más `registro_cambios.csv`, y (casilla, marcada por defecto) **la baja por el navegador** en un `.zip` (armado al vuelo, sin ocupar disco; los MdC van sin recalcular: Excel lo hace al abrirlos. Para archivos ya recalculados, «Descargar»).
+  - En el cuadro se puede cambiar el **nombre de cada MdC** dentro del zip y el **del zip** (vacío = `MdC_version_AAAAMMDD_hhmmss.zip`).
   - Los originales nunca se modifican.
   - Se edita directamente el XML de la hoja, así que se conservan gráficos, comentarios, vínculos externos, tablas dinámicas y formatos.
   - Al abrir en Excel, el libro se recalcula completo.
+- **⬇ Descargar** baja los archivos que elija (cada MdC y el Anexo del proyecto), con las ediciones ya escritas.
+  - Cada uno es el mismo libro que se subió, con el mismo nombre y formato (hojas, estilos, gráficos, vínculos, macros): solo cambian las celdas editadas. Excel recalcula al abrirlo.
+  - Uno solo se descarga tal cual; varios, juntos en un `.zip`. Muestra cuántas celdas tiene editadas cada uno; por defecto marca todos (la salida es el juego completo: los que no cambiaron salen iguales a su entrada).
+  - Se puede cambiar el **nombre de cada archivo** y el **del .zip**.
+- **Nombres de salida** (Guardar versión y Descargar): se recuerdan por archivo en este navegador (↺ vuelve a los del proyecto). Se quitan los caracteres que Windows no acepta y se conserva la extensión. Si se cambia el nombre de un MdC, los **vínculos** de los otros archivos de la misma salida que lo leen (los escenarios al Indep, el Integral a Can+Inf) **apuntan al nombre nuevo**; los originales del proyecto no cambian.
 - **Recalcular** (requiere LibreOffice) recalcula la última versión guardada y actualiza los valores de la app. Así se ve el efecto en precios sin salir de la app (≈2 min por MdC, 3 en paralelo, corre en segundo plano). Se verificó que LibreOffice reproduce exactamente los precios de Excel en estos MdC.
 
-## 8. El libro: IND maestro, Anexo 7 y trazabilidad (v1)
+## 8. El libro: IND maestro y Anexo 7 (v1)
 
-Las vistas **Libro**, **Anexo 7** y **Trazabilidad** corren las herramientas de `herramientas/` (las mismas CLI, importadas)
+La vista **Libro** corre las herramientas de `herramientas/` (las mismas CLI, importadas)
 en segundo plano. Cada una elige su **fuente**: los *Originales* (lo que subió) o una *versión guardada y recalculada*.
 Los reportes xlsx quedan en `workspace/salida/<tarea>_<fecha>/` y se descargan desde la vista.
 
@@ -175,13 +210,7 @@ después), la reutiliza. Sin cambios en el registro usa los archivos subidos tal
 **Aviso de sincronía**: si edita en la grilla una celda (en el IND o en cualquier MdC) que estaba igual en otros MdC
 y no los incluyó en «Editar en», la app ofrece «Propagar a …», incluido el IND si el cambio empezó en otro MdC. No se ofrece en hojas del Anexo, Hoja1..3 ni fórmulas con vínculo externo.
 
-**Anexo 7** (paso 2): elige el Anexo base (subido en *Archivos*), la fuente y qué hacer con los deflactores negativos
-(*informar* o *llevar a 0%* con la cadena J/L/N/P rehecha: decisión comercial). *Revisar* no escribe; *Generar* escribe una
-copia con su registro `_cambios.xlsx`. Muestra chequeos del libro, cambios, la **guardia de deflactores** (filas que bloquean
-«Completo» en rojo) y, con LibreOffice, la **verificación**: errores, columna G y alcances «Completo» de `01_Cobertura`.
-
-**Trazabilidad** (paso 3): cada línea del Anexo → fila de PRICING → filas de detalle → LS → fila de Dimensionamiento
-(perfil, FTE, tipo, salario), con control Fee A1 = PRICING. Clic en una línea muestra la cadena; los enlaces abren la celda.
+**Anexo 7** (paso 2): ver la sección 13.
 
 ## 9. Proyecto y archivos (pantalla previa) · Comparar
 
@@ -218,9 +247,8 @@ Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studi
 - La vista **MdC** (antes «Hojas») muestra un MdC a la izquierda (el elegido en «Ver», editable).
 - **◫ Ver otro al lado** abre un panel a la derecha con:
   - otro MdC del proyecto, en solo lectura. Con «Seguir a la izquierda» abre la misma hoja y se desplaza junto;
-  - el **Anexo 7**, que se trabaja ahí mismo: elija la celda, escriba y presione Enter. Las celdas editadas quedan en verde
-    y en `anexo_ediciones.json`. **Guardar copia** escribe `salida/anexo_editado_<fecha>/`; **Guardar como Anexo base** reemplaza el Anexo del
-    proyecto (el anterior va a `_retirados/`). Las fórmulas del Anexo se recalculan al abrirlo en Excel;
+  - el **Anexo 7**, que se edita igual que en la vista Anexo 7 (misma grilla: rangos, Ctrl+C/V, Ctrl+Z, «Guardar en el
+    Anexo»; ver sección 13). Las fórmulas del Anexo se recalculan al abrirlo en Excel o al descargarlo;
   - el Dimensionado o un archivo «para comparar», en solo lectura.
 - **Abrir en Excel** abre el archivo en el Excel del equipo donde corre la app. Si edita un MdC en Excel y lo guarda,
   use **⟳ Releer archivos** en *Archivos* para que la app lo vuelva a leer.
@@ -259,26 +287,30 @@ Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studi
 
 ## 13. Anexo del proyecto, vivo por bloque
 
-- El **Anexo del proyecto** (el que subió en Archivos) es el que se trabaja: vista *Anexo 7*, tarjeta «Anexo del
-  proyecto». Cada bloque sale de un MdC: 02 ← Indep, 03 ← Bloques, 04 ← EU+Can (8-17), EU+Inf (18-48), Can+Inf (49-77),
-  05 ← Integral. La tabla dice por bloque: *al día*, *N celdas por actualizar* o *cambios sin recalcular*.
-- **Actualizar** escribe en el mismo archivo **solo los bloques que cambiaron** (H:P; con el Indep, también la
-  dotación y las fórmulas de la columna G). Antes guarda una copia del Anexo anterior en `originales/_retirados/`.
-- **Mantener el Anexo al día solo**: al cambiar el margen de un MdC, su bloque se actualiza al instante (precio exacto);
-  con otros cambios (sueldos, FTE…), al terminar el recálculo de ese MdC. Si cambian varios MdC, cada uno actualiza su bloque.
+- La vista **Anexo 7** es el Anexo del proyecto (el que subió en Archivos) trabajado como la grilla de los MdC:
+  pestañas de hojas abajo, barra de fórmulas, selección de rangos (clic y arrastrar, Shift+flechas), flechas, Enter,
+  Tab, F2, Supr, Ctrl+C / Ctrl+V (también desde Excel, formato español; un bloque se repite para llenar el rango),
+  Ctrl+Z / Ctrl+Y, Ctrl+` (fórmulas), colores y comentarios de Excel, colores y comentarios propios.
+- A la derecha, el **inspector**: contenido y valor de la celda y, si es de una línea de precios, el MdC del que sale
+  (02 ← Indep, 03 ← Bloques, 04 ← EU+Can 8-17, EU+Inf 18-48, Can+Inf 49-77, 05 ← Integral), su valor en el MdC
+  (igual o distinto al Anexo) y «Ver en el MdC».
+- Arriba, un chip por bloque: *al día*, *N por actualizar* (con **Actualizar**) o *sin recalcular*; clic lleva al bloque.
+  **Actualizar** escribe en el mismo archivo **solo los bloques que cambiaron** (H:P; con el Indep, también la dotación y
+  las fórmulas de la columna G), con copia del anterior en `originales/_retirados/`.
+- **Mantener al día solo**: al cambiar el margen de un MdC, su bloque se actualiza al instante (precio exacto); con otros
+  cambios (sueldos, FTE…), al terminar el recálculo de ese MdC.
 - Probado: margen de Can+Inf a 24 % → cambian solo las filas 49-77 de 04_Combinaciones; un sueldo de Can+Inf → al
   terminar el recálculo cambian solo sus 4 líneas afectadas.
-- «Generar una copia del Anexo 7» sigue disponible (archivo nuevo en `salida/`, con verificación).
 
-**Editar el Anexo a mano** (botón «✎ Editar el Anexo»): abre el Anexo del proyecto en el panel derecho a todo el ancho
-(«⤢ Ampliar / ⤡ Reducir»). Se edita como en Excel: flechas y Tab para moverse, escribir sobre la celda, Enter/F2 para
-editar, Supr para borrar.
+**Editar el Anexo a mano** (en la misma vista, o en el panel derecho de la vista MdC):
+- Lo escrito queda en verde y en `anexo_ediciones.json` hasta escribirse en el Anexo del proyecto con **Guardar en el
+  Anexo**, o solo antes de actualizar bloques, de pasarle una edición de un MdC («Editar en: Anexo») o de descargar.
+  Antes queda una copia en `_retirados/`.
 - Si cambia el Fee A1 o un deflactor (H, I, K, M, O) de una línea de precios, la app rehace los fees siguientes
   (J = H·(1−I), L = J·(1−K), N = L·(1−M), P = N·(1−O)); en el Anexo son valores y no se recalculan solos.
-- **Guardar en el Anexo del proyecto** escribe en el mismo archivo (el anterior va a `_retirados/`). Lo que usted escribió
-  queda **fijado a mano** (borde morado): la actualización por bloque no lo pisa y, si fijó un deflactor, rehace los fees
-  siguientes con su deflactor sobre el precio nuevo del MdC. «Guardar como copia» escribe aparte en `salida/`.
-- En la tarjeta «Anexo del proyecto», cada bloque muestra «✋ N fijada(s) a mano» y **Liberar** (vuelven a salir del MdC).
+- Lo escrito queda **fijado a mano** (borde morado): la actualización por bloque no lo pisa y, si fijó un deflactor,
+  rehace los fees siguientes con su deflactor sobre el precio nuevo del MdC. **Liberar** (en el chip del bloque) hace que
+  vuelvan a salir del MdC.
 - Probado: deflactor A3 de RFP-36 (Can+Inf) a 5 % → L/N/P rehechos; margen de Can+Inf a 26 % y actualizar el bloque →
   K50 se mantuvo y L/N/P se rehicieron sobre el nuevo Fee A1 (diferencia < 1e-6); Liberar → el bloque vuelve al MdC.
 
@@ -294,4 +326,72 @@ recalcula con Excel en segundo plano (oculto, de a un MdC). LibreOffice sigue si
 - Si cambia un xlsx (vista *Archivos* o a mano en `originales` + reiniciar), se reindexa solo ese archivo.
   El registro de cambios se mantiene y se aplica por dirección de celda, así que revíselo si cambió la estructura del archivo.
 - En pantalla cada MdC se muestra con el nombre corto de su servicio: **Indep** (IND, maestro), **Bloques** (BLQ), **EU+Can** (B12), **EU+Inf** (B13), **Can+Inf** (B23) e **Integral** (T123). Los códigos internos no cambian (los usan las herramientas, el registro y los nombres de archivo). Se cambian en `ALIAS` de `static/app.js` y `app/libro.py`.
+- **Recálculo con Excel y vínculos externos.** Los MdC guardan la carpeta donde se guardaron por última vez (a veces la de otra persona). Con esa marca, Excel redirigía los vínculos relativos a esa carpeta, perdía sus valores guardados y el recálculo dejaba #REF! en cadena (en el Integral: `PARAMETERS!L229`, unos 3.000 errores hasta PRICING y los bloques del Anexo). Desde el 2026-12-06 la app quita esa marca de la copia que recalcula; los originales no se tocan. Un Integral recalculado antes de esa fecha conviene recalcularlo de nuevo.
+- **Deshacer algo ya recalculado** (p. ej. un paquete confirmado): la app deja de usar ese recálculo para ese MdC y vuelve al recálculo anterior que sigue valiendo, o a los valores del original, hasta el próximo recálculo.
 - El Independiente se identifica como **IND** (maestro). Los espacios de trabajo que lo tenían como `IND_MG25` se migran solos.
+
+## 15. Cambios automáticos (paquetes)
+
+Vista **⚡ Cambios automáticos**. Reemplaza el ciclo manual de editar el Indep, replicar MdC por MdC, recalcular,
+ajustar el margen, actualizar el Anexo y revisar. Se arma una **receta** y la app la aplica sola, de punta a punta.
+
+**La receta** (columna izquierda; cada parte con los MdC a los que aplica):
+1. **Propagar desde el Indep**: lo editado en el Indep pasa a los otros MdC **solo donde la celda estaba igual al Indep**.
+   - Los valores propios de cada escenario no se tocan: salen como conflicto.
+   - No toca las hojas del Anexo dentro del MdC (02-08), fórmulas con vínculo externo ni el Dimensionamiento corrido del Integral (columnas M en adelante).
+2. **Palancas**: IPC, tasas por banda, sueldos, FTE, horas para la tasa, horas/año, tipo de cambio, IA y Security año 5 (las mismas del Simulador).
+   - Las de % se aplican sobre el valor de cada celda: cada MdC conserva sus diferencias.
+   - Ejecutar dos veces la misma receta suma dos veces.
+3. **Margen**:
+   - *Mantener*.
+   - *Fijar*: global o por LS, con la convención D6 → C9 = `=D6` → C10:C18 = `=$C$9`.
+   - *Precio objetivo*: «precio de hoy ± x %» (0 = mantener el precio) o un precio total de 5 años por MdC.
+     - El margen sale exacto de precio = coste / (1 − margen − impuestos), sobre las LS que cotiza cada escenario (EU+Can LS1-2, EU+Inf LS1 y 3-10, Can+Inf LS2-10).
+     - Si hay palancas, se calcula después de recalcular, sobre el coste nuevo.
+     - Si un MdC tiene márgenes propios por LS, se mueven todos lo mismo.
+4. **Al terminar**: actualizar el Anexo 7 (solo los bloques de los MdC tocados) y confirmar con un recálculo final.
+   - Se recomienda confirmar: todo queda con valores reales y la descarga sale al instante.
+
+**Plantillas** para empezar:
+- Subir sueldos y mantener el precio.
+- Bajar el precio un %.
+- Un mismo margen en todos.
+- Igualar el supuesto de horas.
+- Llevar lo editado en el Indep a los demás.
+
+Las recetas se guardan en el proyecto (`paquetes.json`).
+
+**Vista previa** (derecha, al instante, no cambia nada):
+- Los pasos, con el tiempo estimado (aprendido de los recálculos anteriores).
+- Celdas por MdC.
+- Margen y precio de hoy contra el nuevo.
+- Conflictos de la propagación.
+- Avisos: fórmulas que quedarían como valor fijo, precios fijados a mano en la hoja de servicio que no siguen el margen, MdC que quedarían con otro supuesto de horas.
+- Bloqueos: sin Excel ni LibreOffice para las palancas, objetivo fuera de rango, otro recálculo en curso.
+
+**Ejecutar** (en segundo plano, con barra por MdC y ✕ Cancelar):
+1. Propagar.
+2. Palancas.
+3. Margen fijo.
+4. Recalcular solo los MdC tocados (más lo que estaba pendiente).
+5. Margen por objetivo.
+6. Anexo.
+7. Confirmar.
+
+Cada paso queda en el Registro como «Paquete «nombre» · …».
+
+**Resultado**:
+- Por MdC: margen y precio antes y después, y el objetivo (✓ exacto).
+- Anexo por bloque: líneas que cambiaron, Σ Fee A1 antes y después, rango por línea.
+- **Control de salida contra la entrada**: cada MdC recalculado y el Anexo se comparan con su archivo de entrada.
+  - Celdas con error (#…) en las hojas clave y deflactores negativos o fuera de 0..1: solo se alerta lo que **dejó el paquete**.
+  - Lo que ya venía así en la entrada se informa aparte y no es un problema de la salida (los deflactores no se corrigen: decisión comercial).
+- Botones:
+  - **⬇ Descargar todo**: los 6 MdC (tocados o no) y el Anexo, recalculados con Excel y en el formato de entrada.
+  - **📄 Reporte Excel**: resumen, precios por MdC, Anexo por bloque, celdas cambiadas y conflictos.
+  - **↺ Deshacer paquete**: revierte todas sus entradas y devuelve el Anexo a la copia de antes del paquete, si nadie lo tocó después. Los MdC se recalculan solos para volver a sus valores.
+
+El historial guarda cada ejecución (`paquetes_historial.json`).
+
+Código: `app/paquete.py` (lógica y rutas `/api/paquete/*`), `static/paquete.js` y `static/paquete.css`.
+Pruebas: `python -m pytest tests/test_paquete.py`. Usan libros sintéticos; una de ellas, si hay Excel, hace todo el ciclo con recálculo real: sueldos +10 % y el mismo precio → el precio real queda igual y el margen baja.
