@@ -5,10 +5,11 @@ import webbrowser
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import archivos
+from .acceso import COOKIE, DURACION, USUARIO, Acceso, anfitrion, es_local
 from .libro import Libro
 from .proyecto import Proyecto
 from . import comparar as CMP
@@ -177,6 +178,115 @@ def index():
     return Response(html, media_type='text/html; charset=utf-8', headers={'Cache-Control': 'no-cache'})
 
 
+# ------------------------------------------------------------------ acceso en red (modo equipo)
+ACC: Acceso = None
+PUBLICAS = {'/login', '/api/login', '/favicon.ico'}
+
+
+@app.middleware('http')
+async def _acceso(request, call_next):
+    """En modo red: desde este PC se entra sin login (anfitrión); desde otro equipo hace falta sesión."""
+    if ACC is None:
+        return await call_next(request)
+    ip = request.client.host if request.client else ''
+    path = request.url.path
+    if es_local(ip):
+        nombre = anfitrion() + ' (anfitrión)'
+    elif not ACC.red:
+        return JSONResponse({'detail': 'Solo desde este equipo.'}, status_code=403)
+    else:
+        nombre = ACC.leer_sesion(request.cookies.get(COOKIE, ''))
+        if not nombre and path not in PUBLICAS:
+            if path.startswith('/api/'):
+                return JSONResponse({'detail': 'Inicie sesión para usar MdC Studio en red.'}, status_code=401)
+            return RedirectResponse('/login', status_code=303)
+    tok = USUARIO.set(nombre)
+    try:
+        if nombre:
+            ACC.visto(nombre, ip)
+        return await call_next(request)
+    finally:
+        USUARIO.reset(tok)
+
+
+def _anfitrion_o_403(request):
+    if request is not None and ACC is not None and ACC.red and not es_local(request.client.host if request.client else ''):
+        raise HTTPException(403, 'Solo quien tiene la app abierta en su PC (el anfitrión) puede hacer esto.')
+
+
+_LOGIN = '''<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MdC Studio · Entrar</title><style>
+:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;
+font-family:"Segoe UI",system-ui,sans-serif;color:#e2e8f0}form{background:#1e293b;padding:28px 26px;border-radius:10px;
+width:min(340px,calc(100vw - 32px));box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+h1{margin:0 0 4px;font-size:19px}p{margin:0;color:#94a3b8;font-size:13px}label{font-size:13px;display:flex;flex-direction:column;gap:4px}
+input{font:inherit;padding:9px 10px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0}
+button{font:inherit;padding:10px;border:0;border-radius:6px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer}
+#err{color:#fca5a5;font-size:13px;min-height:1em}</style></head><body>
+<form id="f"><h1>▦ MdC Studio</h1><p>Entre con el usuario que le dio quien tiene la app abierta.</p>
+<label>Usuario<input name="usuario" autocomplete="username" required autofocus></label>
+<label>Contraseña<input name="clave" type="password" autocomplete="current-password" required></label>
+<div id="err"></div><button>Entrar</button></form>
+<script>document.getElementById('f').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));
+const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
+if(r.ok)location.href='/';else document.getElementById('err').textContent=(await r.json()).detail||'No se pudo entrar.'};</script>
+</body></html>'''
+
+
+@app.get('/login')
+def login_pagina():
+    return Response(_LOGIN, media_type='text/html; charset=utf-8', headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/login')
+async def login(req: Request):
+    b = await _body(req)
+    ip = req.client.host if req.client else ''
+    try:
+        ok = ACC is not None and ACC.verificar(b.get('usuario'), b.get('clave'), ip)
+    except PermissionError as e:
+        raise HTTPException(429, str(e))
+    if not ok:
+        raise HTTPException(401, 'Usuario o contraseña incorrectos.')
+    r = JSONResponse({'ok': True})
+    r.set_cookie(COOKIE, ACC.emitir(b['usuario'].strip()), max_age=DURACION, httponly=True, samesite='strict')
+    return r
+
+
+@app.post('/api/logout')
+def logout():
+    r = JSONResponse({'ok': True})
+    r.delete_cookie(COOKIE)
+    return r
+
+
+@app.get('/api/usuarios')
+def usuarios(req: Request):
+    local = es_local(req.client.host if req.client else '')
+    return {'red': bool(ACC and ACC.red), 'yo': USUARIO.get(), 'anfitrion': local,
+            'usuarios': ACC.usuarios() if ACC and local else [], 'conectados': ACC.conectados() if ACC else []}
+
+
+@app.post('/api/usuarios')
+async def usuarios_guardar(req: Request):
+    _anfitrion_o_403(req)
+    b = await _body(req)
+    try:
+        return {'ok': True, 'usuario': ACC.guardar_usuario(b.get('nombre'), b.get('clave'))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete('/api/usuarios/{nombre}')
+def usuarios_borrar(nombre: str, req: Request):
+    _anfitrion_o_403(req)
+    try:
+        ACC.borrar_usuario(nombre)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {'ok': True}
+
+
 @app.middleware('http')
 async def _sin_cache_vieja(request, call_next):
     r = await call_next(request)
@@ -218,6 +328,9 @@ def estado():
     return {'mdcs': [{k: m[k] for k in ('code', 'name', 'color', 'file')} for m in w.mdcs],
             'otros': w.others, 'ready': w.ready, 'indexado': w.index_job.as_dict(),
             'recalculo': w.recalc_job.as_dict(), 'hojas': sheets, 'auto_en': AUTO.faltan(),
+            'yo': USUARIO.get(), 'red': bool(ACC and ACC.red), 'conectados': ACC.conectados() if ACC else [],
+            'ultimo': ({k: w.journal[-1].get(k) for k in ('id', 'usuario', 'label', 'ts')} | {'n': len(w.journal[-1]['cells'])}
+                       if w.journal else None),
             'cambios': len(w.journal), 'versiones': w.versions[-10:],
             'pendientes': w.pending_by_code() if w.ready else {},
             'libreoffice': w.puede_recalcular(), 'recalculador': w.recalculador(), 'workspace': w.root,
@@ -517,7 +630,8 @@ def proyectos_crear(body: dict):
 
 
 @app.post('/api/proyectos/abrir')
-def proyectos_abrir(body: dict):
+def proyectos_abrir(body: dict, req: Request = None):
+    _anfitrion_o_403(req)
     try:
         abrir_workspace(body.get('id'))
     except ValueError as e:
@@ -1101,12 +1215,14 @@ def descargar(ruta: str):
                         media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 
-def run(workspace, host='127.0.0.1', port=8765, open_browser=True):
-    global CATALOGO
+def run(workspace, host='127.0.0.1', port=8765, open_browser=True, red=False):
+    global CATALOGO, ACC
     os.makedirs(workspace, exist_ok=True)
+    ACC = Acceso(workspace)
+    ACC.red = red
     CATALOGO = CatalogoProyectos(workspace)
     abrir_workspace(CATALOGO.activo())
     if open_browser:
-        threading.Timer(1.5, lambda: webbrowser.open(f'http://{host}:{port}/')).start()
+        threading.Timer(1.5, lambda: webbrowser.open(f'http://127.0.0.1:{port}/')).start()
     import uvicorn
     uvicorn.run(app, host=host, port=port, log_level='warning')

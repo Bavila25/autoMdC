@@ -48,6 +48,7 @@ function tituloCelda(a) {
 /* ---------------------------------------------------------------- utilidades */
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  if (r.status === 401 && path !== '/api/login') { location.href = '/login'; throw new Error('Inicie sesión.'); }
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch (e) { }
@@ -122,9 +123,45 @@ async function loadEstado() {
   $('#jobs').textContent = jobs.join(' · ');
   $('#jobs').title = jobs.join('\n');
   barraRecalculo(e);
+  equipo(e);
   $('#btnRecalc').disabled = !e.libreoffice || !e.versiones.length || e.recalculo.running;
   $('#btnRecalc').title = e.libreoffice ? 'Recalcula la última versión guardada con LibreOffice' : 'LibreOffice no está instalado: abra la versión en Excel para recalcular';
   return e;
+}
+
+/* Modo equipo (iniciar_red.bat): quién está conectado, usuarios y cerrar sesión. */
+function equipo(e) {
+  const b = $('#btnEquipo'); if (!b) return;
+  b.hidden = !e.red;
+  if (!e.red) return;
+  const n = (e.conectados || []).length;
+  b.textContent = `👥 ${n}`;
+  b.title = `Conectados: ${(e.conectados || []).join(', ') || '—'}\nUsted: ${e.yo || '—'}`;
+}
+async function abrirEquipo() {
+  const box = $('#eqBox');
+  let u; try { u = await api('/api/usuarios'); } catch (err) { return toast(err.message, true); }
+  let h = `<h2>Equipo <span class="sub">MdC Studio en red · usted es <b>${esc(u.yo || '—')}</b></span></h2>
+    <div class="eq-sec"><b>Conectados ahora</b><div>${u.conectados.map(c => `<span class="pill eq">${esc(c)}</span>`).join(' ') || '—'}</div></div>`;
+  if (u.anfitrion) {
+    h += `<div class="eq-sec"><b>Usuarios</b> <small>(solo usted, el anfitrión, puede crearlos o borrarlos)</small>
+      <table class="t">${u.usuarios.map(n => `<tr><td style="text-align:left">${esc(n)}</td><td><button class="mini" data-del="${esc(n)}">Borrar</button></td></tr>`).join('') || '<tr><td>Aún no hay usuarios.</td></tr>'}</table>
+      <div class="eq-new"><input id="eqNom" placeholder="Nombre (p. ej. Ana)" autocomplete="off"><input id="eqClave" type="password" placeholder="Contraseña (mín. 6)" autocomplete="new-password">
+      <button class="primary" id="eqAdd">Crear / cambiar contraseña</button></div></div>
+      <p class="hint">Desde otros equipos de la red o VPN entran con <b>http://IP-de-este-PC:${location.port || 80}/</b> (la ventana negra muestra la IP).</p>`;
+  }
+  h += `<div class="mfoot">${u.anfitrion ? '' : '<button class="ghost" id="eqSalir">Cerrar sesión</button>'}<span style="flex:1"></span><button class="ghost" id="eqCerrar">Cerrar</button></div>`;
+  box.innerHTML = h; $('#eqModal').hidden = false;
+  $('#eqCerrar').onclick = () => { $('#eqModal').hidden = true; };
+  if ($('#eqSalir')) $('#eqSalir').onclick = async () => { await api('/api/logout', { method: 'POST' }); location.href = '/login'; };
+  if ($('#eqAdd')) $('#eqAdd').onclick = async () => {
+    try { const r = await api('/api/usuarios', { method: 'POST', body: JSON.stringify({ nombre: $('#eqNom').value, clave: $('#eqClave').value }) }); toast(`Usuario «${r.usuario}» guardado.`); abrirEquipo(); }
+    catch (err) { toast(err.message, true); }
+  };
+  box.querySelectorAll('[data-del]').forEach(x => x.onclick = async () => {
+    if (!confirm(`¿Borrar el usuario «${x.dataset.del}»? Ya no podrá entrar (su historial en el Registro se mantiene).`)) return;
+    try { await api('/api/usuarios/' + encodeURIComponent(x.dataset.del), { method: 'DELETE' }); abrirEquipo(); } catch (err) { toast(err.message, true); }
+  });
 }
 
 /* Barra de recálculo (arriba): porcentaje, MdC listos/total, tiempo restante y estado de cada MdC.
@@ -188,7 +225,14 @@ async function boot() {
 async function pollJobs() {
   if (S.cambiandoProyecto) return;
   const wasRunning = S.estado && S.estado.recalculo.running;
+  const antes = S.estado && S.estado.ultimo;
   const e = await loadEstado();
+  // modo equipo: otra persona editó → avisar y refrescar lo que se ve
+  if (e.ultimo && antes !== undefined && (!antes || (antes.id !== e.ultimo.id && e.ultimo.ts > antes.ts)) && e.ultimo.usuario && e.ultimo.usuario !== e.yo
+      && !S.deshacer.some(x => x.id === e.ultimo.id)) {
+    toast(`👥 ${e.ultimo.usuario} editó: ${e.ultimo.label || e.ultimo.n + ' celda(s)'}`);
+    await refreshAll();
+  }
   if (wasRunning && !e.recalculo.running) {
     if (e.recalculo.cancelado) { toast(e.auto_en != null || e.recalculo.running ? 'Hubo más ediciones: se recalcula todo junto.' : 'Recálculo cancelado: los valores con ⟳ quedan sin recalcular.'); return; }
     if (e.recalculo.error) toast('Recalculo con error: ' + e.recalculo.error, true);
@@ -1045,6 +1089,7 @@ function renderView(v) {
   else { renderGrid(); }
 }
 $('#btnRegistro').onclick = () => abrirRegistro();
+$('#btnEquipo').onclick = () => abrirEquipo();
 /* Nombres de los archivos de salida («Guardar versión» y «Descargar»): se pueden cambiar y se recuerdan por archivo
    original en este navegador. El servidor quita lo que Windows no acepta y conserva la extensión; si cambia el nombre
    de un MdC, los vínculos de los otros archivos de la misma salida que lo leían apuntan al nombre nuevo. */
@@ -1192,12 +1237,12 @@ async function abrirRegistro() {
     <a href="/api/registro.csv" style="margin-left:auto;font-size:12px">Exportar CSV</a></h2>`;
   if (!reg.entradas.length) h += '<div class="empty">Aún no hay cambios. Edite celdas en la vista MdC.</div>';
   else {
-    h += '<div class="scroll tall"><table class="t reg"><tr><th>Fecha</th><th style="text-align:left">Descripción</th><th style="text-align:left">Celdas</th><th style="text-align:left">MdC</th><th></th></tr>';
+    h += '<div class="scroll tall"><table class="t reg"><tr><th>Fecha</th><th style="text-align:left">Quién</th><th style="text-align:left">Descripción</th><th style="text-align:left">Celdas</th><th style="text-align:left">MdC</th><th></th></tr>';
     for (const e of reg.entradas) {
       const codes = [...new Set(e.cells.map(c => c.code))];
       const cells = [...new Set(e.cells.map(c => `${c.sheet}!${c.addr}`))];
       const ex = e.cells[0];
-      h += `<tr><td>${esc(e.ts.replace('T', ' '))}</td><td class="lab">${esc(e.label || '')}<small>${esc(String(ex.before ?? '∅'))} → ${esc(String(ex.after ?? '∅'))}</small></td>
+      h += `<tr><td>${esc(e.ts.replace('T', ' '))}</td><td style="text-align:left">${esc((e.usuario || '').replace(' (anfitrión)', ''))}</td><td class="lab">${esc(e.label || '')}<small>${esc(String(ex.before ?? '∅'))} → ${esc(String(ex.after ?? '∅'))}</small></td>
         <td class="lab" style="text-align:left">${cells.length > 3 ? `${esc(cells[0])} … (${cells.length})` : cells.map(c => `<a href="#" data-go="${esc(c.replace('!', '|'))}|${esc(codes[0])}">${esc(c)}</a>`).join(', ')}</td>
         <td style="text-align:left">${codes.map(c => `<span class="pill" style="background:${color(c)}">${AL(c)}</span>`).join('')}</td>
         <td><button class="mini" data-rev="${e.id}" title="Deshacer este cambio">Deshacer</button></td></tr>`;

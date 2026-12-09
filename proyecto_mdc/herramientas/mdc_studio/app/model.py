@@ -1069,6 +1069,9 @@ class Workspace:
             if not cells:
                 return None
             entry = {'id': uuid.uuid4().hex[:8], 'ts': now_iso(), 'label': label, 'cells': cells}
+            from .acceso import USUARIO
+            if USUARIO.get():
+                entry['usuario'] = USUARIO.get()              # quién lo hizo (modo red)
             self.journal.append(entry)
             self._save_json('journal.json', self.journal)
             self._rebuild_overlay()
@@ -1092,6 +1095,9 @@ class Workspace:
                     raise ValueError(f"{c['sheet']}!{c['addr']} cambió después de deshacer; no se puede rehacer.")
             e = {'id': entry['id'], 'ts': now_iso(), 'label': entry.get('label', ''),
                  'cells': [{k: c[k] for k in ('code', 'sheet', 'addr', 'before', 'after')} for c in entry['cells']]}
+            from .acceso import USUARIO
+            if USUARIO.get() or entry.get('usuario'):
+                e['usuario'] = USUARIO.get() or entry.get('usuario')
             self.journal.append(e)
             self._save_json('journal.json', self.journal)
             self._rebuild_overlay()
@@ -1120,7 +1126,7 @@ class Workspace:
         rows = []
         for e in self.journal:
             for c in e['cells']:
-                rows.append([e['ts'], e['id'], e.get('label', ''), c['code'], c['sheet'], c['addr'],
+                rows.append([e['ts'], e['id'], e.get('usuario', ''), e.get('label', ''), c['code'], c['sheet'], c['addr'],
                              '' if c['before'] is None else str(c['before']),
                              '' if c['after'] is None else str(c['after'])])
         return rows
@@ -1128,7 +1134,7 @@ class Workspace:
     def journal_csv(self):
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=';')
-        w.writerow(['fecha', 'id_cambio', 'descripcion', 'mdc', 'hoja', 'celda', 'antes', 'despues'])
+        w.writerow(['fecha', 'id_cambio', 'usuario', 'descripcion', 'mdc', 'hoja', 'celda', 'antes', 'despues'])
         w.writerows(self.journal_rows())
         return buf.getvalue()
 

@@ -2,6 +2,8 @@
 
 Uso:  python iniciar.py            (usa la carpeta ./workspace)
       python iniciar.py --workspace D:\\ruta\\a\\mi_workspace --puerto 8765 --sin-navegador
+      python iniciar.py --red                 (modo equipo: otros equipos de la red/VPN entran con usuario)
+      python iniciar.py --usuario "Ana"       (crea o cambia la contraseña de un usuario y sale)
 """
 import argparse
 import json
@@ -45,6 +47,36 @@ def mdc_studio_en(host, puerto):
         return None
 
 
+def ips_locales():
+    """Direcciones de este PC en la red local / VPN (para avisar a qué URL entrar desde otros equipos)."""
+    ips = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(('10.255.255.255', 1))          # no envía nada: solo elige la interfaz de salida
+            ips.add(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        ips.update(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+    return sorted(i for i in ips if not i.startswith('127.'))
+
+
+def pedir_usuario(acc, nombre=None):
+    import getpass
+    nombre = nombre or input('Nombre del usuario (p. ej. Ana): ').strip()
+    while True:
+        c1 = getpass.getpass(f'Contraseña para {nombre} (mín. 6, no se ve al escribir): ')
+        if c1 == getpass.getpass('Repítala: '):
+            break
+        print('No coinciden; otra vez.')
+    try:
+        print(f'Usuario «{acc.guardar_usuario(nombre, c1)}» guardado.')
+    except ValueError as e:
+        print(e)
+
+
 if __name__ == '__main__':
     try:
         sys.stdout.reconfigure(line_buffering=True)     # que los avisos salgan al momento
@@ -54,6 +86,8 @@ if __name__ == '__main__':
     ap.add_argument('--workspace', default=None)
     ap.add_argument('--puerto', type=int, default=8765)
     ap.add_argument('--sin-navegador', action='store_true')
+    ap.add_argument('--red', action='store_true', help='abrir a la red local / VPN con usuarios y contraseña')
+    ap.add_argument('--usuario', metavar='NOMBRE', help='crear o cambiar la contraseña de un usuario y salir')
     a = ap.parse_args()
     if a.workspace is None:
         a.workspace = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'workspace')
@@ -65,20 +99,30 @@ if __name__ == '__main__':
     if os.name == 'nt' and len(os.path.abspath(a.workspace)) > LARGO_MAX_WORKSPACE:
         print(f'Ojo: la carpeta de trabajo tiene {len(os.path.abspath(a.workspace))} caracteres; con los nombres '
               'largos de los MdC puede pasar el límite de Windows (260) o de Excel (218). Conviene una más corta.')
-    host = '127.0.0.1'
+    if a.usuario or a.red:
+        from app.acceso import Acceso
+        os.makedirs(a.workspace, exist_ok=True)
+        acc = Acceso(a.workspace)
+        if a.usuario:
+            pedir_usuario(acc, a.usuario)
+            sys.exit(0)
+        if not acc.usuarios():
+            print('Modo red: aún no hay usuarios. Cree el primero (luego puede agregar más desde la app: 👥).')
+            pedir_usuario(acc)
+    host = '0.0.0.0' if a.red else '127.0.0.1'
     import time
     t0 = time.time()                                    # una ventana que se está cerrando suelta el puerto en segundos
-    while not puerto_libre(host, a.puerto) and mdc_studio_en(host, a.puerto) is None and time.time() - t0 < 10:
+    while not puerto_libre(host, a.puerto) and mdc_studio_en('127.0.0.1', a.puerto) is None and time.time() - t0 < 10:
         time.sleep(.5)
     if not puerto_libre(host, a.puerto):
-        otro = mdc_studio_en(host, a.puerto)
+        otro = mdc_studio_en('127.0.0.1', a.puerto)
         raiz = os.path.normcase(os.path.abspath(a.workspace))
         o = os.path.normcase(os.path.abspath(otro)) if otro else ''
         mismo = bool(otro) and (o == raiz or o.startswith(os.path.join(raiz, 'proyectos') + os.sep))  # con un proyecto abierto
         if mismo:
-            print(f'MdC Studio ya está abierta con este workspace en http://{host}:{a.puerto}/')
+            print(f'MdC Studio ya está abierta con este workspace en http://127.0.0.1:{a.puerto}/')
             if not a.sin_navegador:
-                webbrowser.open(f'http://{host}:{a.puerto}/')
+                webbrowser.open(f'http://127.0.0.1:{a.puerto}/')
             sys.exit(0)
         libre = next((p for p in range(a.puerto + 1, a.puerto + 20) if puerto_libre(host, p)), None)
         if otro:
@@ -91,5 +135,11 @@ if __name__ == '__main__':
         a.puerto = libre
     from app.server import run
     print(f'MdC Studio · workspace: {a.workspace}')
-    print(f'Abra http://{host}:{a.puerto}/  (Ctrl+C para cerrar)')
-    run(a.workspace, port=a.puerto, open_browser=not a.sin_navegador)
+    print(f'Abra http://127.0.0.1:{a.puerto}/  (Ctrl+C para cerrar)')
+    if a.red:
+        print('MODO RED: desde otros equipos de la misma red o VPN abra:')
+        for ip in ips_locales() or ['<IP de este PC>']:
+            print(f'    http://{ip}:{a.puerto}/')
+        print('  Entran con usuario y contraseña. Si Windows pregunta por el firewall, permita «Redes privadas».')
+        print('  Este PC debe quedar encendido y con esta ventana abierta mientras el equipo trabaja.')
+    run(a.workspace, host=host, port=a.puerto, open_browser=not a.sin_navegador, red=a.red)
