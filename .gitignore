@@ -13,3 +13,7 @@ proyecto_mdc/herramientas/mdc_studio/workspace/originales/*
 # Python
 __pycache__/
 *.pyc
+
+# Entorno de Python que crea iniciar.bat (no se versiona)
+.venv/
+.pytest_cache/
