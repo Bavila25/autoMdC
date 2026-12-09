@@ -544,6 +544,16 @@ def archivos_subir(files: list[UploadFile] = File(...), comparar: str = Form('')
     return {'ok': True, **r}
 
 
+@app.post('/api/archivos/previa')
+async def archivos_previa(req: Request):
+    """Body: {nombres: [...]}. Qué reemplazaría cada archivo si se sube al libro (no escribe nada)."""
+    body = await req.json()
+    try:
+        return {'archivos': archivos.previa(ws(), list(body.get('nombres') or []))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post('/api/archivos/retirar')
 async def archivos_retirar(req: Request):
     w = ws()

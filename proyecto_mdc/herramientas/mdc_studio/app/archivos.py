@@ -165,6 +165,24 @@ def _revisar_largo(ws, base):
             f'ábrala con «iniciar.bat --workspace C:\\MdC_ws», y vuelva a subir los archivos.')
 
 
+def previa(ws, nombres):
+    """Sin escribir nada: qué archivos del libro reemplazaría cada nombre si se sube al libro (mismo nombre o, por
+    el nombre, mismo escenario). Sirve para ofrecer «solo para comparar» antes de que un MdC similar pise al actual.
+    Es por nombre: un Anexo se reconoce recién al leerlo, así que aquí no aparece. -> [{file, escenario, reemplaza}]"""
+    actual = listar(ws)
+    en_libro = {a['file'] for a in actual['archivos']}
+    out = []
+    for n in nombres:
+        base = _nombre_subido(n)
+        rem = {base} if base in en_libro else set()
+        esc = _escenario_de(ws, base)
+        for e in actual['escenarios']:
+            if esc and e['code'] == esc:
+                rem.update(e['files'])
+        out.append({'file': base, 'escenario': esc, 'reemplaza': sorted(rem)})
+    return out
+
+
 def recibir(ws, uploads, comparar=False, reemplaza_a=None):
     """uploads: [(nombre, fileobj)]. Guarda cada archivo; si ya hay uno del mismo escenario
     (o el mismo Anexo / mismo nombre), el anterior se mueve a _retirados. -> resumen.

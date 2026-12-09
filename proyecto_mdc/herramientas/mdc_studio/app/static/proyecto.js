@@ -318,13 +318,47 @@ function lnElegir(cb, varios = true) {
 async function lnSubir(files, comparar, reemplaza = null) {
   files = files.filter(f => /\.(xlsx|xlsm)$/i.test(f.name));
   if (!files.length) return toast('Solo se aceptan archivos .xlsx o .xlsm', true);
-  let aviso = `Se subirán ${files.length} archivo(s):\n` + files.map(f => '  · ' + f.name).join('\n');
+  const lista = files.map(f => '  · ' + f.name).join('\n');
+  if (!comparar && !reemplaza) {                  // ¿pisaría a un MdC del libro? ofrecer «solo para comparar»
+    const elec = await lnComparOReemplazar(files, lista);
+    if (elec === 'cancelar') return;
+    if (elec) return lnEnviar(files, elec === 'comparar', null);
+  }
+  let aviso = `Se subirán ${files.length} archivo(s):\n` + lista;
   aviso += comparar ? '\n\nSolo para comparar: no reemplazan a ningún MdC ni entran al libro.'
     : reemplaza ? `\n\nReemplaza a «${reemplaza}», que pasa a Retirados (se puede recuperar).`
       : '\n\nSi ya hay uno del mismo escenario (o un Anexo), el anterior pasa a Retirados.';
   const sel = LN.d.archivos.find(a => a.file === reemplaza);
   if (sel && sel.cambios) aviso += `\n\nOjo: «${reemplaza}» tiene ${sel.cambios} celda(s) en el registro; si el nuevo es del mismo escenario, esos cambios se aplicarán sobre él.`;
   if (!confirm(aviso)) return;
+  return lnEnviar(files, comparar, reemplaza);
+}
+
+/* Si algún archivo es del mismo escenario (o mismo nombre) que uno del libro, pregunta qué hacer.
+   -> 'comparar' | 'reemplazar' | 'cancelar', o null si no choca con nada (sigue el aviso de siempre). */
+async function lnComparOReemplazar(files, lista) {
+  let choques = [];
+  try {
+    const r = await api('/api/archivos/previa', { method: 'POST', body: JSON.stringify({ nombres: files.map(f => f.name) }) });
+    choques = r.archivos.filter(x => x.reemplaza.length);
+  } catch (e) { return null; }                    // sin la consulta previa, el aviso de siempre
+  if (!choques.length) return null;
+  const pisa = [...new Set(choques.flatMap(x => x.reemplaza))];
+  const conReg = pisa.map(f => LN.d.archivos.find(a => a.file === f && !a.comparar)).filter(a => a && a.cambios);
+  let txt = `Se subirán ${files.length} archivo(s):\n${lista}\n\nYa hay en el libro uno del mismo escenario:\n`
+    + pisa.map(f => '  · ' + f).join('\n')
+    + '\n\n• Solo para comparar: el actual no cambia; el nuevo queda en «Para comparar» y se revisa en la vista Comparar.'
+    + '\n• Reemplazar: el nuevo entra al libro y el actual pasa a Retirados (se puede recuperar).';
+  if (conReg.length) txt += '\n\nOjo: ' + conReg.map(a => `«${a.file}» tiene ${a.cambios} celda(s) en el registro`).join('; ')
+    + '; si reemplaza, esos cambios se aplicarán sobre el nuevo.';
+  const r = await elegir('¿Comparar o reemplazar?', txt, [
+    { valor: 'cancelar', texto: 'Cancelar' },
+    { valor: 'reemplazar', texto: 'Reemplazar el actual' },
+    { valor: 'comparar', texto: 'Subir solo para comparar', clase: 'primary' }]);
+  return r || 'cancelar';
+}
+
+async function lnEnviar(files, comparar, reemplaza) {
   const fd = new FormData();
   files.forEach(f => fd.append('files', f, f.name));
   if (comparar) fd.append('comparar', '1');

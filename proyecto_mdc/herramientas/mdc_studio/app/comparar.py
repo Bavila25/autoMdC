@@ -1,9 +1,10 @@
 """Vista Comparar.
 
 1. Un MdC contra otra versión (p. ej. el Independiente actual contra uno anterior subido «para comparar»,
-   o contra uno retirado): diferencias de contenido por hoja (fórmulas y constantes; los vínculos externos se
-   comparan por nombre de archivo, no por su número [n]) y efecto en precios (valores guardados de las hojas de
-   servicio del Anexo dentro del MdC y del total del contrato).
+   o contra uno retirado): diferencias por hoja de contenido (fórmulas y constantes; los vínculos externos se
+   comparan por nombre de archivo, no por su número [n]) y de valor guardado (misma fórmula, otro resultado),
+   agrupadas en bloques de filas contiguas con el concepto de la fila; y efecto en precios (valores guardados de
+   las hojas de servicio del Anexo dentro del MdC y del total del contrato).
 2. El Dimensionado de Mesa de Ayuda (.xlsm, calculadora Service Desk) contra las filas de Mesa de Ayuda y Mesa Móvil
    del Dimensionamiento de un MdC: FTE por año, lado a lado.
 
@@ -150,26 +151,93 @@ def _tema(hoja, celda):
     return 'Motor: ' + hoja
 
 
+def _leer_valores(path):
+    """{hoja: {celda: valor guardado}} (lo que muestra Excel; las fórmulas no se evalúan)."""
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    out = {}
+    for ws in wb:
+        d = {}
+        for i, fila in enumerate(ws.iter_rows(values_only=True), 1):
+            for j, v in enumerate(fila, 1):
+                if v is None:
+                    continue
+                if isinstance(v, float) and v.is_integer():
+                    v = int(v)
+                elif not isinstance(v, (int, float, str, bool)):
+                    v = str(v)
+                d[f'{L(j)}{i}'] = v
+        out[ws.title] = d
+    wb.close()
+    return out
+
+
+def _corto(v):
+    return v if v is None or isinstance(v, (int, float)) else str(v)[:160]
+
+
+def _etiqueta(hoja_contenido, fila):
+    """Concepto de la fila: el primer texto (no fórmula) entre las columnas A y H."""
+    for col in 'ABCDEFGH':
+        v = hoja_contenido.get(f'{col}{fila}')
+        if isinstance(v, str) and v.strip() and not v.startswith('='):
+            return v.strip()[:80]
+    return ''
+
+
+MAX_FILAS = 15000           # celdas que se mandan a la pantalla (los conteos y los bloques cuentan todas)
+
+
 def comparar_mdc(pa, pb, log=print):
     log(f'Leyendo A: {os.path.basename(pa)}')
     A = _leer(pa, log)
+    VA = _leer_valores(pa)
     log(f'Leyendo B: {os.path.basename(pb)}')
     B = _leer(pb, log)
-    por_hoja, filas, temas = [], [], collections.Counter()
+    VB = _leer_valores(pb)
+    log('Comparando contenido y valores…')
+    por_hoja, filas, temas, bloques = [], [], collections.Counter(), []
+    n_valor = n_formula = 0
     solo = {'A': [h for h in A if h not in B], 'B': [h for h in B if h not in A]}
     for h in [x for x in A if x in B]:
-        x, y = A[h], B[h]
-        dif = [(c, x.get(c), y.get(c)) for c in set(x) | set(y) if not _igual(x.get(c), y.get(c))]
+        x, y, vx, vy = A[h], B[h], VA.get(h, {}), VB.get(h, {})
+        dif = []
+        for c in set(x) | set(y) | set(vx) | set(vy):
+            dv = not _igual(vx.get(c), vy.get(c))
+            if dv or not _igual(x.get(c), y.get(c)):
+                dif.append((c, dv))
         if not dif:
             continue
-        dif.sort(key=lambda t: (int(re.sub(r'\D', '', t[0])), len(t[0]), t[0]))
+        pos = {c: (int(re.sub(r'\D', '', c)), CI(re.sub(r'\d', '', c))) for c, _ in dif}
+        dif.sort(key=lambda t: pos[t[0]])
         por_hoja.append([h, len(dif)])
-        for c, a, b in dif:
+        blq = None
+        for c, dv in dif:
+            fila, col = pos[c]
+            if blq is None or fila > blq['f1'] + 1:              # bloque: filas contiguas (admite 1 fila en blanco)
+                blq = {'hoja': h, 'f0': fila, 'f1': fila, 'c0': col, 'c1': col, 'n': 0, 'n_valor': 0,
+                       'tema': _tema(h, c), 'etiqueta': _etiqueta(x, fila) or _etiqueta(y, fila), 'dmax': None}
+                bloques.append(blq)
+            blq['f1'] = fila
+            blq['c0'], blq['c1'] = min(blq['c0'], col), max(blq['c1'], col)
+            blq['n'] += 1
+            a, b = vx.get(c), vy.get(c)
+            if dv:
+                blq['n_valor'] += 1
+                n_valor += 1
+                if isinstance(a, (int, float)) and isinstance(b, (int, float)) and a and not isinstance(a, bool):
+                    d = b / a - 1
+                    if blq['dmax'] is None or abs(d) > abs(blq['dmax']):
+                        blq['dmax'] = d
+            else:
+                n_formula += 1
             t = _tema(h, c)
             temas[t] += 1
-            if len(filas) < 3000:
-                filas.append([h, c, t, a if a is None or isinstance(a, (int, float)) else str(a)[:160],
-                              b if b is None or isinstance(b, (int, float)) else str(b)[:160]])
+            if len(filas) < MAX_FILAS:
+                filas.append([h, c, t, _corto(x.get(c)), _corto(y.get(c)), _corto(a), _corto(b), len(bloques) - 1,
+                              1 if dv else 0, _etiqueta(x, fila) or _etiqueta(y, fila)])
+    for i, b in enumerate(bloques):
+        b['id'] = i
+        b['rango'] = f'{L(b["c0"])}{b["f0"]}:{L(b["c1"])}{b["f1"]}' if (b['f0'], b['c0']) != (b['f1'], b['c1']) else f'{L(b["c0"])}{b["f0"]}'
     log('Comparando precios guardados…')
     va, ta = _valores(pa, HOJAS_SERVICIO)
     vb, tb = _valores(pb, HOJAS_SERVICIO)
@@ -183,9 +251,11 @@ def comparar_mdc(pa, pb, log=print):
             if isinstance(fa, (int, float)) and isinstance(fb, (int, float)) and not _igual(fa, fb):
                 precios.append([h, r, ra[0], ra[3], ra[4], fa, fb, (fb / fa - 1) if fa else None])
     totales = [[k, ta.get(k), tb.get(k)] for k in sorted(set(ta) | set(tb))]
+    # filas: [hoja, celda, tema, contenido A, contenido B, valor A, valor B, bloque, ¿cambia el valor?, concepto]
     return {'a': os.path.basename(pa), 'b': os.path.basename(pb), 'n_celdas': sum(n for _, n in por_hoja),
+            'n_valor': n_valor, 'n_formula': n_formula, 'version': 2,
             'por_hoja': sorted(por_hoja, key=lambda x: -x[1]), 'temas': temas.most_common(), 'solo_en': solo,
-            'filas': filas, 'precios': precios, 'totales': totales}
+            'filas': filas, 'bloques': bloques, 'precios': precios, 'totales': totales}
 
 
 # ------------------------------------------------------------------ 2. Dimensionado de Mesa contra el MdC

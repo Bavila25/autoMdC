@@ -64,6 +64,25 @@ function confirmarEscribiendo(aviso) {
   if (t.trim().toUpperCase() !== 'ELIMINAR') { toast('No se eliminó: hay que escribir ELIMINAR.', true); return null; }
   return 'ELIMINAR';
 }
+/* Aviso con varias salidas (confirm solo tiene dos). opciones: [{valor, texto, clase?}]; Esc o clic fuera = null. */
+function elegir(titulo, texto, opciones) {
+  return new Promise(resolve => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'elegir';
+    dlg.innerHTML = `<h3>${esc(titulo)}</h3><div class="txt">${esc(texto)}</div><div class="bts"></div>`;
+    for (const o of opciones) {
+      const b = document.createElement('button');
+      b.textContent = o.texto; b.className = o.clase || '';
+      b.onclick = () => { dlg.close(); resolve(o.valor); };
+      dlg.querySelector('.bts').appendChild(b);
+    }
+    dlg.addEventListener('cancel', () => resolve(null));
+    dlg.addEventListener('click', ev => { if (ev.target === dlg) { dlg.close(); resolve(null); } });
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  });
+}
 function toast(msg, bad = false) {
   const t = $('#toast'); t.textContent = msg; t.className = 'show' + (bad ? ' bad' : '');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.className = '', bad ? 6000 : 2600);

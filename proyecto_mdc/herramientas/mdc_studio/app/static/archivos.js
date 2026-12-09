@@ -124,16 +124,41 @@ async function eliminarArchivo(file, donde, registro, fuerte) {
   } catch (e) { toast(e.message, true); }
 }
 
-function subirArchivos(files, d) {
+async function subirArchivos(files, d) {
   files = files.filter(f => /\.(xlsx|xlsm)$/i.test(f.name));
   if (!files.length) { toast('Solo se aceptan archivos .xlsx o .xlsm', true); return; }
-  const comparar = $('#upComparar') && $('#upComparar').checked;
-  const conRegistro = comparar ? [] : d.archivos.filter(a => a.registro).map(a => a.code);
-  let aviso = `Se subirán ${files.length} archivo(s):\n` + files.map(f => '  · ' + f.name).join('\n')
-    + (comparar ? '\n\nSolo para comparar: quedan en originales/_comparar, no reemplazan a ningún MdC ni entran al libro.'
-      : '\n\nSi ya hay uno del mismo escenario, el anterior se mueve a _retirados.');
-  if (conRegistro.length) aviso += `\n\nOjo: el registro tiene cambios para ${conRegistro.join(', ')}; si reemplaza esos MdC, los cambios se aplicarán sobre el archivo nuevo.`;
-  if (!confirm(aviso)) return;
+  let comparar = $('#upComparar') && $('#upComparar').checked;
+  const lista = files.map(f => '  · ' + f.name).join('\n');
+  let choques = [];
+  if (!comparar) {                                // ¿pisaría a un MdC del libro? ofrecer «solo para comparar»
+    try {
+      const r = await api('/api/archivos/previa', { method: 'POST', body: JSON.stringify({ nombres: files.map(f => f.name) }) });
+      choques = r.archivos.filter(x => x.reemplaza.length);
+    } catch (e) { choques = []; }
+  }
+  if (choques.length) {
+    const pisa = [...new Set(choques.flatMap(x => x.reemplaza))];
+    const conReg = pisa.map(f => d.archivos.find(a => a.file === f)).filter(a => a && a.registro);
+    let txt = `Se subirán ${files.length} archivo(s):\n${lista}\n\nYa hay en el libro uno del mismo escenario:\n`
+      + pisa.map(f => '  · ' + f).join('\n')
+      + '\n\n• Solo para comparar: el actual no cambia; el nuevo queda en originales/_comparar y se revisa en la vista Comparar.'
+      + '\n• Reemplazar: el nuevo entra al libro y el actual se mueve a _retirados (se puede recuperar).';
+    if (conReg.length) txt += '\n\nOjo: ' + conReg.map(a => `${a.code} tiene ${a.registro} celda(s) en el registro`).join('; ')
+      + '; si reemplaza, esos cambios se aplicarán sobre el nuevo.';
+    const r = await elegir('¿Comparar o reemplazar?', txt, [
+      { valor: null, texto: 'Cancelar' },
+      { valor: 'reemplazar', texto: 'Reemplazar el actual' },
+      { valor: 'comparar', texto: 'Subir solo para comparar', clase: 'primary' }]);
+    if (!r) return;
+    comparar = r === 'comparar';
+  } else {
+    const conRegistro = comparar ? [] : d.archivos.filter(a => a.registro).map(a => a.code);
+    let aviso = `Se subirán ${files.length} archivo(s):\n` + lista
+      + (comparar ? '\n\nSolo para comparar: quedan en originales/_comparar, no reemplazan a ningún MdC ni entran al libro.'
+        : '\n\nSi ya hay uno del mismo escenario, el anterior se mueve a _retirados.');
+    if (conRegistro.length) aviso += `\n\nOjo: el registro tiene cambios para ${conRegistro.join(', ')}; si reemplaza esos MdC, los cambios se aplicarán sobre el archivo nuevo.`;
+    if (!confirm(aviso)) return;
+  }
   const fd = new FormData();
   files.forEach(f => fd.append('files', f, f.name));
   if (comparar) fd.append('comparar', '1');

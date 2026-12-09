@@ -16,19 +16,22 @@ const cpPct = v => v == null ? '—' : (v > 0 ? '+' : '') + PCT.format(v);
 async function renderComparar() {
   const box = $('#compararView');
   if (!box.innerHTML) box.innerHTML = '<div class="empty">Cargando…</div>';
-  let r;
-  try { [CP.fuentes, r] = await Promise.all([api('/api/comparar/fuentes').then(x => x.fuentes), resultado('comparar'), libroEstado()]); }
+  let r, arch;
+  try { [CP.fuentes, r, arch] = await Promise.all([api('/api/comparar/fuentes').then(x => x.fuentes), resultado('comparar'), api('/api/archivos'), libroEstado()]); }
   catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   const mdcs = CP.fuentes.filter(f => f.tipo === 'mdc'), dims = CP.fuentes.filter(f => f.tipo === 'dimensionado');
   const ind = mdcs.find(f => f.code === 'IND' && f.grupo === 'En el proyecto') || mdcs[0];
   const otra = mdcs.find(f => f.grupo !== 'En el proyecto' && (!ind || f.code === ind.code)) || mdcs.find(f => f !== ind);
-  const a0 = (r && r.a_id) || (ind && ind.id), b0 = (r && r.b_id) || (otra && otra.id);
+  const nuevo = CP.nuevoB && mdcs.find(f => f.id === CP.nuevoB);         // recién añadido: queda elegido como B
+  CP.nuevoB = null;
+  const a0 = (r && r.a_id) || (ind && ind.id), b0 = (nuevo && nuevo.id) || (r && r.b_id) || (otra && otra.id);
   let h = '<div class="pgrid">';
-  h += `<div class="card span12"><h2>Comparar dos versiones de un MdC <span class="sub">p. ej. el Indep actual contra uno anterior. Súbalo en Archivos marcando «solo para comparar»: no reemplaza al actual ni entra al libro.</span></h2>
+  h += `<div class="card span12" id="cpCard"><h2>Comparar dos versiones de un MdC <span class="sub">p. ej. el Indep actual contra uno anterior. Añádalo abajo, en «Archivos para comparar»: no reemplaza al actual ni entra al libro.</span></h2>
     <div class="form"><label>A (referencia) <select id="cpA" class="sel">${cpOpts('mdc', a0)}</select></label>
       <label>B (comparado) <select id="cpB" class="sel">${cpOpts('mdc', b0)}</select></label>
       <button id="cpGo" class="primary" ${ocupado() || mdcs.length < 2 ? 'disabled' : ''}>Comparar</button></div>
-    ${mdcs.length < 2 ? '<p class="hint">Necesita al menos dos MdC. Suba otra versión en Archivos con «solo para comparar».</p>' : ''}
+    ${mdcs.length < 2 ? '<p class="hint">Necesita al menos dos MdC: añada otra versión en «Archivos para comparar».</p>' : ''}
+    ${cpArchivos(arch.comparar || [])}
     <div class="tareaslot">${tareaHtml(['comparar'])}</div>`;
   if (r) h += cpResultado(r);
   h += '</div>';
@@ -43,7 +46,11 @@ async function renderComparar() {
     if ($('#cpA').value === $('#cpB').value) { toast('Elija dos archivos distintos.', true); return; }
     lanzar('/api/comparar/mdc', { a: $('#cpA').value, b: $('#cpB').value }, 'comparar');
   };
-  const ft = $('#cpTema'); if (ft) ft.onchange = () => { CP.filtroTema = ft.value; renderComparar(); };
+  cpEnlazarArchivos();
+  const ft = $('#cpTema'); if (ft) ft.onchange = () => { CP.filtroTema = ft.value; cpRefrescarDetalle(); };
+  const sv = $('#cpSoloValor'); if (sv) sv.onchange = () => { CP.soloValor = sv.checked; cpRefrescarDetalle(); };
+  const li = $('#cpLista'); if (li) li.onchange = () => { CP.lista = li.checked; cpRefrescarDetalle(); };
+  cpEnlazarBloques();
   const dg = $('#dmGo'); if (dg) dg.onclick = async () => {
     dg.disabled = true; dg.textContent = 'Leyendo…';
     try {
@@ -55,9 +62,155 @@ async function renderComparar() {
   };
 }
 
+/* «Archivos para comparar» (originales/_comparar): añadir, usar como B, quitar (a Retirados) o eliminar. */
+function cpArchivos(lst) {
+  let h = `<div class="cparch"><div class="cpahead"><h3>Archivos para comparar <span class="sub">${lst.length ? lst.length + ' · ' : ''}no entran al libro ni reemplazan a ningún MdC</span></h3>
+    <button id="cpAdd">+ Añadir archivo</button></div>`;
+  if (!lst.length) return h + '<p class="hint">Todavía no hay. Use «+ Añadir archivo» o arrastre aquí un .xlsx / .xlsm (otra versión de un MdC o el Dimensionado de Mesa).</p></div>';
+  h += '<table class="t"><tr><th style="text-align:left">Archivo</th><th>Tipo</th><th>Tamaño</th><th>Fecha</th><th></th></tr>';
+  for (const a of lst) {
+    const usable = a.tipo === 'mdc';
+    h += `<tr><td style="text-align:left;word-break:break-all">${esc(a.file)}</td>
+      <td><span class="badge ${esc(a.tipo)}">${esc(TIPO[a.tipo] || a.tipo)}</span>${a.escenario ? ' ' + esc(AL(a.escenario)) : ''}</td>
+      <td>${KB(a.bytes || 0)}</td><td>${fechaCorta(a.modificado)}</td>
+      <td style="white-space:nowrap">${usable ? `<button class="mini" data-cpusar="${esc(a.file)}" title="Elegirlo como B (comparado)">Usar como B</button> ` : ''}
+        <button class="mini" data-cpquitar="${esc(a.file)}" title="Pasa a Retirados: se puede recuperar">Quitar</button>
+        <button class="mini peligro" data-cpdel="${esc(a.file)}" title="Lo borra para siempre del equipo">Eliminar</button></td></tr>`;
+  }
+  return h + '</table><p class="hint">También puede arrastrar archivos sobre esta tarjeta.</p></div>';
+}
+
+function cpEnlazarArchivos() {
+  const card = $('#cpCard');
+  if (!card) return;
+  const add = $('#cpAdd'); if (add) add.onclick = () => lnElegir(cpSubir);
+  card.querySelectorAll('[data-cpusar]').forEach(b => b.onclick = () => {
+    const sel = $('#cpB'), id = 'cmp:' + b.dataset.cpusar;
+    if (sel && [...sel.options].some(o => o.value === id)) { sel.value = id; toast('Elegido como B. Pulse «Comparar».'); }
+  });
+  card.querySelectorAll('[data-cpquitar]').forEach(b => b.onclick = async () => {
+    if (!confirm(`¿Quitar «${b.dataset.cpquitar}» de los archivos para comparar?\nPasa a Retirados (se puede recuperar).`)) return;
+    try { await api('/api/archivos/retirar', { method: 'POST', body: JSON.stringify({ file: b.dataset.cpquitar, comparar: true }) }); toast('Quitado: está en Retirados'); }
+    catch (e) { toast(e.message, true); }
+    renderComparar();
+  });
+  card.querySelectorAll('[data-cpdel]').forEach(b => b.onclick = async () => {
+    if (!confirm(`¿Eliminar para siempre «${b.dataset.cpdel}»?\nNo pasa a Retirados: no se puede recuperar. Los MdC del libro no se tocan.`)) return;
+    try { await api('/api/archivos/eliminar', { method: 'POST', body: JSON.stringify({ file: b.dataset.cpdel, donde: 'comparar' }) }); toast('Eliminado'); }
+    catch (e) { toast(e.message, true); }
+    renderComparar();
+  });
+  card.ondragover = ev => { ev.preventDefault(); card.classList.add('on'); };
+  card.ondragleave = ev => { if (!card.contains(ev.relatedTarget)) card.classList.remove('on'); };
+  card.ondrop = ev => { ev.preventDefault(); card.classList.remove('on'); cpSubir([...ev.dataTransfer.files]); };
+}
+
+async function cpSubir(files) {
+  files = files.filter(f => /\.(xlsx|xlsm)$/i.test(f.name));
+  if (!files.length) return toast('Solo se aceptan archivos .xlsx o .xlsm', true);
+  const fd = new FormData();
+  files.forEach(f => fd.append('files', f, f.name));
+  fd.append('comparar', '1');                     // a originales/_comparar: no toca el libro
+  toast('Subiendo…');
+  try {
+    const r = await fetch('/api/archivos/subir', { method: 'POST', body: fd });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    const rep = j.recibidos.flatMap(x => x.reemplaza);
+    toast(`Para comparar: ${j.recibidos.length} archivo(s)` + (rep.length ? ` · ${rep.length} con el mismo nombre pasó a Retirados` : ''));
+    CP.nuevoB = j.recibidos[0] ? 'cmp:' + j.recibidos[0].file : null;
+  } catch (e) { toast(e.message, true); }
+  renderComparar();
+}
+
+/* ---------- detalle por bloques (resultado versión 2: con valores guardados) ----------
+   fila: [hoja, celda, tema, contenido A, contenido B, valor A, valor B, bloque, ¿cambia el valor?, concepto] */
+const CP_MAX_BLOQUES = 300, CP_MAX_LISTA = 1500;
+const cpTxt = v => v == null ? '' : typeof v === 'number' ? fmt(v) : String(v);
+const cpDelta = (a, b) => typeof a === 'number' && typeof b === 'number' && a ? b / a - 1 : null;
+
+function cpFilasVisibles(r) {
+  return r.filas.filter(f => (!CP.filtroTema || f[2] === CP.filtroTema) && (CP.soloValor === false || f[8]));
+}
+
+function cpDetalle(r) {
+  const filas = cpFilasVisibles(r);
+  if (!filas.length) return `<p class="hint">${r.filas.length ? 'Nada con estos filtros' + (CP.soloValor !== false ? ': desmarque «Solo cambios de valor» para ver las que solo cambian la fórmula.' : '.') : 'Sin diferencias.'}</p>`;
+  const corte = r.filas.length < r.n_celdas ? `<p class="warn">Se muestran las primeras ${NF0.format(r.filas.length)} de ${NF0.format(r.n_celdas)} celdas distintas (los conteos de cada bloque sí son completos).</p>` : '';
+  if (CP.lista) return corte + cpLista(filas);
+  CP.porBloque = {};
+  for (const f of filas) (CP.porBloque[f[7]] = CP.porBloque[f[7]] || []).push(f);
+  const ids = Object.keys(CP.porBloque).map(Number).sort((a, b) => a - b);
+  let h = corte;
+  ids.slice(0, CP_MAX_BLOQUES).forEach((id, k) => {
+    const b = r.bloques[id], n = CP.porBloque[id].length;
+    const dm = b.dmax == null ? '' : `<span class="cpd ${b.dmax > 0 ? 'up' : 'down'}">${cpPct(b.dmax)}</span>`;
+    h += `<details class="cpblq" data-b="${id}" ${k < 4 ? 'open' : ''}><summary><b>${esc(b.hoja)}</b> <span class="mono">${esc(b.rango)}</span>
+      ${b.etiqueta ? `<span class="cpet">${esc(b.etiqueta)}</span>` : ''} <span class="badge">${esc(b.tema)}</span>
+      <span class="sub">${NF0.format(n)} celda(s)${b.n_valor < b.n ? ` · ${NF0.format(b.n_valor)} con valor distinto` : ''}</span> ${dm ? 'Δ máx ' + dm : ''}</summary>
+      <div class="cpslot">${k < 4 ? cpGrilla(id) : ''}</div></details>`;
+  });
+  if (ids.length > CP_MAX_BLOQUES) h += `<p class="hint">… ${NF0.format(ids.length - CP_MAX_BLOQUES)} bloques más: filtre por tema para verlos.</p>`;
+  return h;
+}
+
+/* Un bloque como en Excel: filas × columnas con diferencias. Cada celda: A tachado, B y el Δ %. */
+function cpGrilla(id) {
+  const fs = CP.porBloque[id] || [];
+  const cols = [...new Set(fs.map(f => splitAddr(f[1])[0]))].sort((a, b) => a - b);
+  const filas = [...new Set(fs.map(f => splitAddr(f[1])[1]))].sort((a, b) => a - b);
+  const m = {};
+  for (const f of fs) m[f[1]] = f;
+  let h = `<div class="scroll"><table class="t cpg"><tr><th>Fila</th><th style="text-align:left">Concepto</th>${cols.map(c => `<th>${colName(c)}</th>`).join('')}</tr>`;
+  for (const r of filas) {
+    const et = (fs.find(f => splitAddr(f[1])[1] === r) || [])[9] || '';
+    h += `<tr><td>${r}</td><td class="lab" style="text-align:left">${esc(et)}</td>`;
+    for (const c of cols) {
+      const f = m[colName(c) + r];
+      if (!f) { h += '<td class="cpv vacia"></td>'; continue; }
+      const tip = `${f[0]}!${f[1]}\nA: ${cpTxt(f[3])}\nB: ${cpTxt(f[4])}`;
+      if (!f[8]) { h += `<td class="cpv frm" title="${esc(tip)}">${esc(cpTxt(f[6]))}<i>ƒ</i></td>`; continue; }
+      const d = cpDelta(f[5], f[6]);
+      h += `<td class="cpv chg" title="${esc(tip)}"><s>${esc(cpTxt(f[5]))}</s><b>${esc(cpTxt(f[6]))}</b>${d == null ? '' : `<em class="${d > 0 ? 'up' : 'down'}">${cpPct(d)}</em>`}</td>`;
+    }
+    h += '</tr>';
+  }
+  return h + '</table></div>';
+}
+
+function cpLista(filas) {
+  let h = `<div class="scroll tall"><table class="t"><tr><th>Hoja</th><th>Celda</th><th style="text-align:left">Concepto</th><th>Valor A</th><th>Valor B</th><th>Δ</th><th style="text-align:left">Fórmula / dato A</th><th style="text-align:left">Fórmula / dato B</th></tr>`;
+  for (const f of filas.slice(0, CP_MAX_LISTA)) {
+    const d = cpDelta(f[5], f[6]);
+    h += `<tr class="${f[8] ? '' : 'cpsolof'}"><td>${esc(f[0])}</td><td class="mono">${esc(f[1])}</td><td class="lab" style="text-align:left">${esc(f[9] || '')}</td>
+      <td>${esc(cpTxt(f[5]))}</td><td>${esc(cpTxt(f[6]))}</td><td class="${d ? 'dif' : ''}">${f[8] ? (d == null ? '≠' : cpPct(d)) : '='}</td>
+      <td style="text-align:left" class="mono">${esc(cpTxt(f[3]))}</td><td style="text-align:left" class="mono">${esc(cpTxt(f[4]))}</td></tr>`;
+  }
+  if (filas.length > CP_MAX_LISTA) h += `<tr><td colspan="8" class="hint">… ${NF0.format(filas.length - CP_MAX_LISTA)} más: filtre por tema.</td></tr>`;
+  return h + '</table></div>';
+}
+
+function cpRefrescarDetalle() {
+  const det = $('#cpDet');
+  if (!det || !CP.r) return renderComparar();     // resultado anterior (sin valores): se redibuja todo
+  det.innerHTML = cpDetalle(CP.r);
+  cpEnlazarBloques();
+}
+
+function cpEnlazarBloques() {
+  document.querySelectorAll('#cpDet details.cpblq').forEach(d => d.ontoggle = () => {
+    const slot = d.querySelector('.cpslot');
+    if (d.open && !slot.innerHTML) slot.innerHTML = cpGrilla(+d.dataset.b);   // se arma al abrir
+  });
+}
+
 function cpResultado(r) {
+  CP.r = null;
   let h = `<h3>${esc(lnCortoNombre(r.a))} <span class="sub">frente a</span> ${esc(lnCortoNombre(r.b))} · ${fechaCorta(r.fecha)}</h3>`;
-  h += `<div class="kpis"><div class="kpi ${r.n_celdas ? '' : 'ok'}"><b>${NF0.format(r.n_celdas)}</b> celdas con contenido distinto</div>
+  h += `<div class="kpis">${r.version >= 2
+    ? `<div class="kpi ${r.n_valor ? 'bad' : 'ok'}"><b>${NF0.format(r.n_valor)}</b> celdas con valor distinto</div>
+       <div class="kpi"><b>${NF0.format(r.n_formula)}</b> con otra fórmula pero el mismo valor</div>`
+    : `<div class="kpi ${r.n_celdas ? '' : 'ok'}"><b>${NF0.format(r.n_celdas)}</b> celdas con contenido distinto</div>`}
     <div class="kpi ${r.precios.length ? 'bad' : 'ok'}"><b>${r.precios.length}</b> líneas con Fee A1 distinto</div>
     ${r.solo_en.A.length || r.solo_en.B.length ? `<div class="kpi">Hojas solo en A: <b>${r.solo_en.A.length}</b> · solo en B: <b>${r.solo_en.B.length}</b></div>` : ''}</div>`;
   if (r.solo_en.B.length || r.solo_en.A.length) h += `<p class="hint">${r.solo_en.A.length ? `Solo en A: ${esc(r.solo_en.A.join(', '))}. ` : ''}${r.solo_en.B.length ? `Solo en B: ${esc(r.solo_en.B.join(', '))}.` : ''}</p>`;
@@ -73,6 +226,18 @@ function cpResultado(r) {
     h += '</table></div>';
   }
   h += '</div></div>';
+  if (r.version >= 2) {
+    CP.r = r;
+    const temas = r.temas.map(t => t[0]);
+    h += `<details open><summary>Detalle por bloques (${NF0.format(r.bloques.length)} bloques · ${NF0.format(r.n_valor)} celdas con valor distinto)</summary>
+      <div class="acc cpctl"><select id="cpTema" class="sel"><option value="">Todos los temas</option>${temas.map(t => `<option ${t === CP.filtroTema ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+        <label class="tog" title="Oculta las celdas que tienen otra fórmula pero dan la misma cifra"><input type="checkbox" id="cpSoloValor" ${CP.soloValor !== false ? 'checked' : ''}> Solo cambios de valor</label>
+        <label class="tog"><input type="checkbox" id="cpLista" ${CP.lista ? 'checked' : ''}> Ver como lista con fórmulas</label></div>
+      <div id="cpDet">${cpDetalle(r)}</div>
+      <p class="hint">Valores guardados en cada archivo (lo que muestra Excel). Pase el mouse sobre una celda para ver la fórmula de A y de B. Un bloque son filas seguidas de una hoja con diferencias.
+        Por hoja: ${r.por_hoja.map(([hh, n]) => `${esc(hh)} ${NF0.format(n)}`).join(' · ')}</p></details>`;
+    return h;
+  }
   const temas = r.temas.map(t => t[0]);
   const filas = r.filas.filter(f => !CP.filtroTema || f[2] === CP.filtroTema);
   h += `<details ${CP.filtroTema ? 'open' : ''}><summary>Detalle celda a celda (${NF0.format(r.n_celdas)}${r.filas.length < r.n_celdas ? `; se muestran ${NF0.format(r.filas.length)}` : ''})</summary>

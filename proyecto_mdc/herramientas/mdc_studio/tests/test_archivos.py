@@ -162,5 +162,34 @@ class ProteccionTests(unittest.TestCase):
         self.assertEqual(archivos.vaciar_retirados(self.w)['archivos'], 1)
 
 
+class PreviaTests(unittest.TestCase):
+    """Antes de subir: saber si el archivo pisaría a un MdC del libro, para ofrecer «solo para comparar»."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.w = Workspace(self.temp.name)
+        Path(self.w.orig_dir, IND).write_bytes(libro_bytes())
+        self.w.mdcs = [{'file': IND, 'code': 'IND', 'name': 'Independiente (maestro)', 'color': '#0891b2'}]
+
+    def test_mismo_escenario_con_otro_nombre(self):
+        nuevo = IND.replace('_Mg25', '_Mg26_Presentacion')
+        r = archivos.previa(self.w, [nuevo])
+        self.assertEqual(r, [{'file': nuevo, 'escenario': 'IND', 'reemplaza': [IND]}])
+        self.assertEqual(sorted(os.listdir(self.w.orig_dir)), [IND])          # no escribe nada
+
+    def test_mismo_nombre_y_apoyo_sin_escenario(self):
+        r = {x['file']: x['reemplaza'] for x in archivos.previa(self.w, [IND, 'apoyo.xlsx'])}
+        self.assertEqual(r, {IND: [IND], 'apoyo.xlsx': []})
+
+    def test_subido_para_comparar_no_toca_al_actual(self):
+        nuevo = IND.replace('_Mg25', '_Mg26_Presentacion')
+        archivos.recibir(self.w, [(nuevo, io.BytesIO(libro_bytes()))], comparar=True)
+        self.assertEqual(sorted(f for f in os.listdir(self.w.orig_dir) if f.endswith('.xlsx')), [IND])
+        lst = archivos.listar(self.w)
+        self.assertEqual([(c['file'], c['escenario']) for c in lst['comparar']], [(nuevo, None)])
+        self.assertEqual(lst['retirados'], [])
+
+
 if __name__ == '__main__':
     unittest.main()

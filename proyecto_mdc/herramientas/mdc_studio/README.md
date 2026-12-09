@@ -250,11 +250,21 @@ El Anexo 7 se reconoce como Anexo y el Dimensionado de Mesa (.xlsm) como Dimensi
 
 **Solo para comparar** (casilla en *Archivos*): para un Independiente anterior u otra versión. Va a
 `originales/_comparar/`: no reemplaza al actual ni entra al libro. El Independiente anterior es opcional.
+Sin la casilla, si el archivo es (por el nombre) del mismo escenario que uno del libro, la app pregunta antes de subir:
+**Subir solo para comparar** (el actual no cambia), **Reemplazar el actual** (pasa a Retirados) o Cancelar.
 
 **Comparar**:
 - *Dos versiones de un MdC*: celdas distintas por tema (sueldos, FTE, curva, costos, parámetros…), Fee A1 por línea
   del Anexo y total del contrato. Los vínculos se comparan por nombre de archivo y se ignoran diferencias de escritura
   entre Excel y LibreOffice.
+  - Compara también el **valor guardado** de cada celda: aparecen las que dan otro resultado con la misma fórmula, y se
+    separan las que solo cambian la fórmula pero dan la misma cifra (ocultas por defecto: «Solo cambios de valor»).
+  - El detalle va **por bloques** (filas seguidas de una hoja con diferencias), cada uno con el concepto de la fila y
+    el Δ máx; abierto, es una grilla como en Excel con A tachado, B y Δ %. La fórmula de A y B, al pasar el mouse.
+    «Ver como lista con fórmulas» muestra la tabla celda a celda con valores y fórmulas.
+- *Archivos para comparar* (en la misma tarjeta): «+ Añadir archivo» o arrastrar sobre la tarjeta los sube a
+  `originales/_comparar/` y el recién añadido queda elegido como B. Por archivo: «Usar como B», «Quitar» (pasa a
+  Retirados) y «Eliminar» (para siempre). Nunca tocan los MdC del libro.
 - *Dimensionado de Mesa contra el MdC*: FTE por año del Dimensionado («Calculo BAU», «Resumen») frente a las filas de
   Mesa de Ayuda y Mesa Móvil del Dimensionamiento (promedio de la curva mensual), con la equivalencia L1 Agent ↔
   Analista nivel 1.
