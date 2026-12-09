@@ -12,6 +12,25 @@ cd mdc_studio
 python -m pip install -r requirements.txt
 ```
 
+
+## Trabajar en equipo (red local o VPN)
+
+Para que otras personas usen MdC Studio desde su PC, notebook o tablet sin instalar nada:
+
+1. En el PC que tiene los MdC (el **anfitrión**) abra **`iniciar_red.bat`** (o `python iniciar.py --red`). La primera
+   vez pide crear un usuario. La ventana negra muestra la dirección para los demás, p. ej. `http://192.168.1.20:8765/`.
+2. Si Windows pregunta por el firewall, permita **Redes privadas**.
+3. Los demás abren esa dirección en el navegador (misma red de la oficina o la VPN) y entran con su usuario.
+
+- El anfitrión entra sin contraseña desde su propio PC. Con **👥** ve quién está conectado y crea o borra usuarios
+  (también `python iniciar.py --usuario "Ana"`). Cambiar de proyecto solo lo puede hacer el anfitrión.
+- El **Registro** guarda quién hizo cada cambio (columna «Quién», también en el CSV). Cuando otra persona edita, a
+  los demás les aparece un aviso y la vista se actualiza sola.
+- Los MdC no salen del PC del anfitrión, que debe quedar encendido con la ventana abierta mientras el equipo trabaja.
+- Contraseñas con PBKDF2 en `workspace/usuarios.json` (no va a git); la sesión dura 14 días; 5 intentos fallidos
+  bloquean esa IP por 5 minutos. La conexión es HTTP sin cifrar: úselo solo en la red de la oficina o por VPN,
+  nunca abierto a internet.
+
 ## 2. Preparar el espacio de trabajo
 
 Abra la app y vaya a la vista **Archivos** (si el espacio está vacío, la app abre ahí sola). Arrastre o elija los xlsx:

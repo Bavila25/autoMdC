@@ -109,7 +109,7 @@ def _hilos_indexado(n, tope=TOPE_LECTURA):
 
 def _tam_carpeta(d):
     n = 0
-    for raiz, _ds, fs in os.walk(d):
+    for raiz, _ds, fs in os.walk(xlsx_io.ruta_larga(d)):
         for f in fs:
             try:
                 n += os.path.getsize(os.path.join(raiz, f))
@@ -1069,6 +1069,9 @@ class Workspace:
             if not cells:
                 return None
             entry = {'id': uuid.uuid4().hex[:8], 'ts': now_iso(), 'label': label, 'cells': cells}
+            from .acceso import USUARIO
+            if USUARIO.get():
+                entry['usuario'] = USUARIO.get()              # quién lo hizo (modo red)
             self.journal.append(entry)
             self._save_json('journal.json', self.journal)
             self._rebuild_overlay()
@@ -1092,6 +1095,9 @@ class Workspace:
                     raise ValueError(f"{c['sheet']}!{c['addr']} cambió después de deshacer; no se puede rehacer.")
             e = {'id': entry['id'], 'ts': now_iso(), 'label': entry.get('label', ''),
                  'cells': [{k: c[k] for k in ('code', 'sheet', 'addr', 'before', 'after')} for c in entry['cells']]}
+            from .acceso import USUARIO
+            if USUARIO.get() or entry.get('usuario'):
+                e['usuario'] = USUARIO.get() or entry.get('usuario')
             self.journal.append(e)
             self._save_json('journal.json', self.journal)
             self._rebuild_overlay()
@@ -1120,7 +1126,7 @@ class Workspace:
         rows = []
         for e in self.journal:
             for c in e['cells']:
-                rows.append([e['ts'], e['id'], e.get('label', ''), c['code'], c['sheet'], c['addr'],
+                rows.append([e['ts'], e['id'], e.get('usuario', ''), e.get('label', ''), c['code'], c['sheet'], c['addr'],
                              '' if c['before'] is None else str(c['before']),
                              '' if c['after'] is None else str(c['after'])])
         return rows
@@ -1128,7 +1134,7 @@ class Workspace:
     def journal_csv(self):
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=';')
-        w.writerow(['fecha', 'id_cambio', 'descripcion', 'mdc', 'hoja', 'celda', 'antes', 'despues'])
+        w.writerow(['fecha', 'id_cambio', 'usuario', 'descripcion', 'mdc', 'hoja', 'celda', 'antes', 'despues'])
         w.writerows(self.journal_rows())
         return buf.getvalue()
 
@@ -1330,7 +1336,7 @@ class Workspace:
                 d = os.path.realpath(v.get('dir') or '')
                 if d.startswith(base + os.sep) and os.path.isdir(d):
                     liberados += _tam_carpeta(d)
-                    shutil.rmtree(d, ignore_errors=True)
+                    shutil.rmtree(xlsx_io.ruta_larga(d), ignore_errors=True)   # rutas largas en Windows
             ids = {v['id'] for v in sobran}
             self.versions = [v for v in self.versions if v['id'] not in ids]
             self._save_json('versiones.json', self.versions)

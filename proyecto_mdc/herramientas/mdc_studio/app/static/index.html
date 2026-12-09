@@ -22,6 +22,7 @@
   <div class="spacer"></div>
   <button id="btnProyecto" class="ghost" title="Proyectos, sus archivos y crear un MdC nuevo">📁 Proyecto</button>
   <div id="jobs" class="jobs"></div>
+  <button id="btnEquipo" class="ghost" hidden title="Modo equipo: quién está conectado y usuarios">👥</button>
   <button id="btnRegistro" class="ghost" title="Registro de cambios">Registro <b id="nCambios">0</b></button>
   <button id="btnGuardar" class="primary" title="Escribe los cambios en una copia de cada xlsx (salida/AAAAMMDD_hhmmss) y la baja como .zip por el navegador">Guardar versión</button>
   <button id="btnRecalc" class="ghost" title="Recalcula la última versión guardada con LibreOffice para ver el efecto en precios">Recalcular</button>
@@ -119,6 +120,7 @@
     <main id="lnMain"><div class="hint">Cargando…</div></main>
   </div>
 </div>
+<div id="eqModal" class="modal" hidden><div class="card mbox" id="eqBox"></div></div>
 <div id="regModal" class="modal" hidden><div class="card mbox wide" id="regBox"></div></div>
 <div id="descModal" class="modal" hidden><div class="card mbox" id="descBox"></div></div>
 <div id="impModal" class="modal" hidden><div class="card mbox" id="impBox"></div></div>
