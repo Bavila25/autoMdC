@@ -193,7 +193,7 @@ class ValoresVigentesTests(unittest.TestCase):
             xlsx_io.write_package(str(orig), str(rec), {hoja: {'L7': 360}}, {})
             w.versions = [{'id': 'v', 'dir': t, 'files': {}, 'entries': [], 'firma': {}, 'recalc': {code: str(rec)}}]
             w._unified.clear()
-            self.assertEqual(w.recalc_vigente(code), str(rec))
+            self.assertIsNone(w.recalc_vigente(code))            # sin ediciones: valen los valores del original
             p = w.cell_detail(hoja, 'L7', code)['per'][0]
             self.assertEqual(p['value'], antes['content'])        # constante: vale lo que dice el archivo
             os.utime(orig, None)                                   # el original cambia después (Excel, releer, subir)
