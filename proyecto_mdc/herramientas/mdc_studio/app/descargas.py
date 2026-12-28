@@ -127,10 +127,13 @@ class Descargas:
                         xl.Quit()
                     except Exception:  # noqa: BLE001
                         pass
-            # 3. nombres elegidos (y vínculos entre ellos al día); uno tal cual, varios en un zip
+            # 3. nombres elegidos y vínculos entre los MdC relativos (misma carpeta); uno tal cual, varios en un zip
             finales, mapa = planificar([(i, os.path.basename(p)) for i, p in hechos], nombres)
+            for c in getattr(w, 'codes', ()):                # los MdC del proyecto que no van en esta descarga
+                f = w.by_code(c)['file']                     # también: se dejarán junto a los descargados
+                mapa.setdefault(f.lower(), f)
             if mapa:
-                j['fase'], j['msg'] = 'armando', 'Aplicando los nombres elegidos'
+                j['fase'], j['msg'] = 'armando', 'Dejando los vínculos entre los MdC en la misma carpeta'
                 n_arch = 0
                 for i, p in hechos:
                     t = p + '.vinc'
@@ -138,7 +141,8 @@ class Descargas:
                         os.replace(t, p)
                         n_arch += 1
                 if n_arch:
-                    j['avisos'].append(f'Vínculos al día con los nombres nuevos en {n_arch} archivo{"s" if n_arch > 1 else ""}.')
+                    j['avisos'].append(f'Vínculos entre los MdC sin rutas de SharePoint ni de otra carpeta (buscan '
+                                       f'el archivo junto a ellos) en {n_arch} archivo{"s" if n_arch > 1 else ""}.')
             if len(hechos) == 1:
                 i, p = hechos[0]
                 ruta = os.path.join(d, finales[i])

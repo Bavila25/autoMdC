@@ -301,14 +301,20 @@ def sin_ruta_absoluta(src, dst):
     return True
 
 
-def write_package(src, dst, edits_by_sheet, translated_by_sheet):
-    """Copia src -> dst aplicando cambios. edits_by_sheet: {hoja: {addr: contenido}}."""
+def write_package(src, dst, edits_by_sheet, translated_by_sheet, vinculos=None):
+    """Copia src -> dst aplicando cambios. edits_by_sheet: {hoja: {addr: contenido}}.
+    vinculos: plan de vinculos.preparar (vínculos externos que crear o completar para las fórmulas traídas)."""
     paths = sheet_xml_paths(src)
     targets = {paths[s]: s for s in edits_by_sheet if s in paths}
     with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zout:
-        for info in zin.infolist():
+        partes = {}
+        if vinculos:
+            from .vinculos import aplicar_plan
+            partes = aplicar_plan(zin.read, set(zin.namelist()), vinculos)
+        infos = zin.infolist()
+        for info in infos + [zipfile.ZipInfo(n) for n in partes if n not in set(zin.namelist())]:
             name = info.filename
-            data = zin.read(name)
+            data = partes[name] if name in partes else zin.read(name)
             if name == 'xl/calcChain.xml':
                 continue  # Excel la reconstruye
             if name in targets:

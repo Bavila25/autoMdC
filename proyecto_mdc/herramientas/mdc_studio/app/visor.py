@@ -16,6 +16,7 @@ import sys
 import threading
 
 from . import archivos as AR
+from . import procesos
 from . import xlsx_io
 from .model import is_formula, parse_input
 
@@ -35,6 +36,7 @@ class Visor:
         self.ws = ws
         self.cache = {}          # ruta -> (mtime, datos de read_workbook)
         self.lock = threading.Lock()
+        self._leyendo = {}       # ruta -> candado: un archivo se lee una sola vez aunque lo pidan dos
 
     # ------------------------------------------------------------------ qué libros se pueden abrir al lado
     def libros(self):
@@ -57,14 +59,22 @@ class Visor:
         return ruta(self.ws, fid)
 
     def _datos(self, path):
+        """Libro leído: en memoria; si no, de la caché en disco; si no, se lee en otro proceso (procesos.py), así
+        leer un libro grande no traba a los demás usuarios. Un pedido a la vez por archivo."""
         mt = os.path.getmtime(path)
         with self.lock:
             c = self.cache.get(path)
             if c and c[0] == mt:
                 return c[1]
-        d = xlsx_io.read_workbook(path)
-        with self.lock:
-            self.cache[path] = (mt, d)
+            uno = self._leyendo.setdefault(path, threading.Lock())
+        with uno:
+            with self.lock:
+                c = self.cache.get(path)
+                if c and c[0] == mt:                       # lo leyó otro pedido mientras esperaba
+                    return c[1]
+            d = procesos.leer_libro(path, os.path.join(self.ws.cache_dir, 'visor'))
+            with self.lock:
+                self.cache[path] = (mt, d)
         return d
 
     # ------------------------------------------------------------------ lectura

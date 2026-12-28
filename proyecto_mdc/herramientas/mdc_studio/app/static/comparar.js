@@ -29,7 +29,8 @@ async function renderComparar() {
   h += `<div class="card span12" id="cpCard"><h2>Comparar dos versiones de un MdC <span class="sub">p. ej. el Indep actual contra uno anterior. Añádalo abajo, en «Archivos para comparar»: no reemplaza al actual ni entra al libro.</span></h2>
     <div class="form"><label>A (referencia) <select id="cpA" class="sel">${cpOpts('mdc', a0)}</select></label>
       <label>B (comparado) <select id="cpB" class="sel">${cpOpts('mdc', b0)}</select></label>
-      <button id="cpGo" class="primary" ${ocupado() || mdcs.length < 2 ? 'disabled' : ''}>Comparar</button></div>
+      <button id="cpGo" class="primary" ${ocupado() || mdcs.length < 2 ? 'disabled' : ''}>Comparar</button>
+      <button id="cpLado" ${mdcs.length < 2 ? 'disabled' : ''} title="Abre las dos hojas una al lado de la otra: a la izquierda el MdC del proyecto (se edita ahí mismo), a la derecha el otro. Las celdas distintas se marcan en los dos lados y se actualizan al editar.">◫ Ver lado a lado</button></div>
     ${mdcs.length < 2 ? '<p class="hint">Necesita al menos dos MdC: añada otra versión en «Archivos para comparar».</p>' : ''}
     ${cpArchivos(arch.comparar || [])}
     <div class="tareaslot">${tareaHtml(['comparar'])}</div>`;
@@ -45,6 +46,10 @@ async function renderComparar() {
   const go = $('#cpGo'); if (go) go.onclick = () => {
     if ($('#cpA').value === $('#cpB').value) { toast('Elija dos archivos distintos.', true); return; }
     lanzar('/api/comparar/mdc', { a: $('#cpA').value, b: $('#cpB').value }, 'comparar');
+  };
+  const ld = $('#cpLado'); if (ld) ld.onclick = () => {
+    if ($('#cpA').value === $('#cpB').value) { toast('Elija dos archivos distintos.', true); return; }
+    ldAbrir($('#cpA').value, $('#cpB').value);
   };
   cpEnlazarArchivos();
   const ft = $('#cpTema'); if (ft) ft.onchange = () => { CP.filtroTema = ft.value; cpRefrescarDetalle(); };
@@ -148,6 +153,7 @@ function cpDetalle(r) {
     h += `<details class="cpblq" data-b="${id}" ${k < 4 ? 'open' : ''}><summary><b>${esc(b.hoja)}</b> <span class="mono">${esc(b.rango)}</span>
       ${b.etiqueta ? `<span class="cpet">${esc(b.etiqueta)}</span>` : ''} <span class="badge">${esc(b.tema)}</span>
       <span class="sub">${NF0.format(n)} celda(s)${b.n_valor < b.n ? ` · ${NF0.format(b.n_valor)} con valor distinto` : ''}</span> ${dm ? 'Δ máx ' + dm : ''}</summary>
+      ${cpDestino(r) ? `<div class="acc"><button class="mini" data-cplado="${id}" title="Abre esta zona con las dos hojas una al lado de la otra, para ver y editar celda por celda">◫ Ver lado a lado</button> <button class="mini" data-cptraer="${id}" title="Abre la vista previa: no cambia nada hasta confirmar">ƒ Traer las fórmulas de este bloque…</button></div>` : ''}
       <div class="cpslot">${k < 4 ? cpGrilla(id) : ''}</div></details>`;
   });
   if (ids.length > CP_MAX_BLOQUES) h += `<p class="hint">… ${NF0.format(ids.length - CP_MAX_BLOQUES)} bloques más: filtre por tema para verlos.</p>`;
@@ -197,7 +203,21 @@ function cpRefrescarDetalle() {
   cpEnlazarBloques();
 }
 
+/* «Traer fórmulas»: el destino es el lado que está en el proyecto (si lo están los dos, B) y el origen, el otro. */
+function cpDestino(r) {
+  const enProy = id => (CP.fuentes.find(f => f.id === id && f.grupo === 'En el proyecto') || {}).code;
+  if (enProy(r.b_id)) return { code: enProy(r.b_id), origen: r.a_id };
+  return enProy(r.a_id) ? { code: enProy(r.a_id), origen: r.b_id } : null;
+}
 function cpEnlazarBloques() {
+  document.querySelectorAll('#cpDet [data-cplado]').forEach(b => b.onclick = () => {
+    const x = CP.r.bloques[+b.dataset.cplado];
+    ldAbrir(CP.r.a_id, CP.r.b_id, x.hoja, String(x.rango).split(':')[0]);
+  });
+  document.querySelectorAll('#cpDet [data-cptraer]').forEach(b => b.onclick = () => {
+    const x = CP.r.bloques[+b.dataset.cptraer], d = cpDestino(CP.r);
+    TR.abrir({ origen: d.origen, hoja: x.hoja, rango: x.rango, destinos: [d.code], despues: () => toast('Vuelva a «Comparar» después de guardar una versión para ver el resultado.') });
+  });
   document.querySelectorAll('#cpDet details.cpblq').forEach(d => d.ontoggle = () => {
     const slot = d.querySelector('.cpslot');
     if (d.open && !slot.innerHTML) slot.innerHTML = cpGrilla(+d.dataset.b);   // se arma al abrir

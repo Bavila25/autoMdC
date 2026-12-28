@@ -304,12 +304,13 @@ LOTE = re.compile(r'\d{8}_\d{6}(_\d+)?')
 
 
 def _dentro(ws, p):
-    """Ruta real de p si está dentro de originales/ (nunca fuera); si no, ValueError."""
+    """p (absoluta) si está dentro de originales/ (nunca fuera); si no, ValueError. Se comprueba con la ruta real,
+    pero se devuelve la del camino de trabajo: la real puede ser larga (unión C:\\MdC_ws) y pasar el límite de 260."""
     base = os.path.realpath(ws.orig_dir)
     real = os.path.realpath(p)
     if not real.startswith(base + os.sep):
         raise ValueError('Ruta fuera de la carpeta del proyecto')
-    return real
+    return os.path.abspath(p)
 
 
 CONFIRMAR = 'ELIMINAR'      # lo que hay que escribir para borrar algo que no tiene otra copia

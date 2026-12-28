@@ -17,6 +17,7 @@ import time
 from . import xlsx_io
 from .model import is_formula
 from .sim import Simulador
+from .vinculos import preparar as preparar_vinculos
 
 HERR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 if HERR not in sys.path:
@@ -257,7 +258,8 @@ class Escenarios:
                 d = os.path.join(raiz, code)
                 os.makedirs(d, exist_ok=True)
                 src, out = os.path.join(d, 'entrada.xlsx'), os.path.join(d, 'escenario.xlsx')
-                xlsx_io.write_package(m['path'], src, edits, translated)
+                edits, plan = preparar_vinculos(ws, code, m['path'], edits)
+                xlsx_io.write_package(m['path'], src, edits, translated, plan)
                 if motor == 'Excel':
                     if getattr(local, 'xl', None) is None:
                         import pythoncom

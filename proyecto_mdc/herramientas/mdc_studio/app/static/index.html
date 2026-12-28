@@ -10,6 +10,7 @@
 <body>
 <header id="top">
   <div class="brand"><span class="logo">▦</span> MdC Studio <small>BBVA Perú 2027-2031</small></div>
+  <button id="btnVolver" class="ghost" disabled title="Volver a la vista anterior (Alt + ←)">← Volver</button>
   <div class="views">
     <button data-view="hoja" class="view on" title="Los MdC hoja por hoja; a la derecha puede abrir otro MdC, el Anexo o el Dimensionado">MdC</button>
     <button data-view="paquete" class="view" title="Recetas de cambios que la app aplica sola: propagar, palancas, margen o precio objetivo, Anexo y reporte">⚡ Cambios automáticos</button>
@@ -17,6 +18,7 @@
     <button data-view="libro" class="view" title="Revisión del libro, vínculos entre MdC y propagación desde el Independiente">Libro</button>
     <button data-view="anexo" class="view" title="El Anexo del proyecto como en Excel: cada bloque sale de su MdC">Anexo 7</button>
     <button data-view="comparar" class="view" title="Comparar un MdC con otra versión, y el Dimensionado de Mesa con el MdC">Comparar</button>
+    <button data-view="rondas" class="view" title="Comparar dos rondas completas de MdC (Ronda 2 contra Ronda 3): qué cambió, por qué y qué conviene revisar">Comparativa</button>
     <button data-view="archivos" class="view" title="Subir, reemplazar o retirar los xlsx del espacio de trabajo">Archivos</button>
   </div>
   <div class="spacer"></div>
@@ -26,9 +28,12 @@
   <button id="btnRegistro" class="ghost" title="Registro de cambios">Registro <b id="nCambios">0</b></button>
   <button id="btnGuardar" class="primary" title="Escribe los cambios en una copia de cada xlsx (salida/AAAAMMDD_hhmmss) y la baja como .zip por el navegador">Guardar versión</button>
   <button id="btnRecalc" class="ghost" title="Recalcula la última versión guardada con LibreOffice para ver el efecto en precios">Recalcular</button>
-  <button id="btnDescargar" class="ghost" title="Descargar los MdC y el Anexo con las ediciones: mismo archivo que el original, elija cuáles">⬇ Descargar</button>
+  <button id="btnRapida" class="ghost" aria-pressed="false" title="Edición rápida: cambie muchas celdas seguidas sin recalcular en cada una; al terminar se recalcula una sola vez">⚡ Edición rápida</button>
+  <button id="btnLibroUnico" class="ghost" title="Los seis MdC en un solo Excel: editarlos juntos y traer los cambios de vuelta">📚 Un solo libro</button>
+  <button id="btnDescargar" class="ghost" title="Descargar los MdC y el Anexo con las ediciones: cada uno por separado, con su formato, o los seis en un solo libro">⬇ Descargar</button>
 </header>
 <div id="rcBar" class="rcbar" hidden></div>
+<div id="rapBar" class="rapbar" hidden></div>
 
 <div id="mdcbar">
   <div class="grp"><span class="lbl">Ver</span><div id="verChips" class="chips"></div></div>
@@ -51,8 +56,10 @@
       <button id="nextDiff" class="mini" title="Siguiente diferencia (F8)">▶</button>
     </div>
   </div>
+  <div id="ldBar" class="ldbar" hidden></div>
   <div id="main">
     <div id="grid" tabindex="0">
+      <div id="ldIzq" class="ldlado"></div>
       <div id="corner"></div>
       <div id="colhdr"><div id="colhdrIn"></div></div>
       <div id="rowhdr"><div id="rowhdrIn"></div></div>
@@ -106,6 +113,7 @@
   </div>
 </section>
 <section id="compararView" class="pview" hidden></section>
+<section id="rondasView" class="pview" hidden></section>
 <div id="syncbar" hidden></div>
 
 <div id="launch" hidden>
@@ -126,6 +134,8 @@
 <div id="impModal" class="modal" hidden><div class="card mbox" id="impBox"></div></div>
 <div id="crearModal" class="modal" hidden><div class="card mbox" id="crearBox"></div></div>
 <div id="pegarModal" class="modal" hidden><div class="card mbox" id="pegarBox"></div></div>
+<div id="traerModal" class="modal" hidden><div class="card mbox wide" id="traerBox"></div></div>
+<div id="consModal" class="modal" hidden><div class="card mbox wide" id="consBox"></div></div>
 <div id="guardarModal" class="modal" hidden><div class="card mbox" id="guardarBox"></div></div>
 <div id="operarModal" class="modal" hidden><div class="card mbox opsel" id="operarBox"></div></div>
 <div id="ctxMenu" class="ctxmenu" hidden></div>
@@ -141,12 +151,16 @@
 </div>
 <div id="toast"></div>
 <script src="/static/app.js"></script>
+<script src="/static/traer.js"></script>
 <script src="/static/sim.js"></script>
 <script src="/static/paquete.js"></script>
 <script src="/static/archivos.js"></script>
 <script src="/static/libro.js"></script>
 <script src="/static/comparar.js"></script>
+<script src="/static/rondas.js"></script>
+<script src="/static/consolidado.js"></script>
 <script src="/static/visor.js"></script>
+<script src="/static/lado.js"></script>
 <script src="/static/proyecto.js"></script>
 </body>
 </html>

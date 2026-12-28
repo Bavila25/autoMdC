@@ -49,11 +49,11 @@ function lnPintar() {
     : p.pendiente ? '<span class="ln-st pen">● Hay archivos sin releer</span>' : !p.mdc ? '<span class="ln-st">Vacío · agregue MdC</span>' : '<span class="ln-st ok">✓ Listo</span>';
   $('#lnLeft').innerHTML = `
     <h3>Proyectos</h3>
-    ${(LN.catalogo?.proyectos || []).map(project => `<button type="button" class="ln-p ln-project${project.activo ? ' on' : ''}" data-project-id="${esc(project.id)}" aria-pressed="${project.activo}">
+    ${(LN.catalogo?.proyectos || []).map(project => `<div class="ln-pwrap"><button type="button" class="ln-p ln-project${project.activo ? ' on' : ''}" data-project-id="${esc(project.id)}" aria-pressed="${project.activo}">
       <span class="ln-pn">📁 ${esc(project.activo ? p.nombre : project.nombre)}</span>
       <span class="ln-pm">${project.activo ? `${p.mdc} MdC · ${p.cambios} cambios en el registro` : `${project.mdc} MdC`}</span>
       <span class="ln-pm">${project.activo ? estado : 'Abrir proyecto'}</span>
-    </button>`).join('')}
+    </button>${project.activo || project.id === 'principal' ? '' : `<button type="button" class="ln-pdel" data-del-project="${esc(project.id)}" data-nombre="${esc(project.nombre)}" title="Eliminar el proyecto «${esc(project.nombre)}»" aria-label="Eliminar el proyecto ${esc(project.nombre)}">🗑</button>`}</div>`).join('')}
     <p class="hint">Cada proyecto es una carpeta de trabajo: sus MdC, su registro de cambios, sus versiones y sus Anexo 7.<br>
       Carpeta: <code>${esc(p.carpeta)}</code></p>`;
   // ---- archivero: un cajón por hoja del Anexo 7, una ficha por MdC, detalle a la derecha
@@ -140,6 +140,7 @@ function lnPintar() {
   $('#lnCrear').onclick = () => { $('#lnCrearMenu').open = false; lnCrear(); };
   $('#lnNuevoProyecto').onclick = () => { $('#lnCrearMenu').open = false; lnCrearProyecto(); };
   $('#lnLeft').querySelectorAll('[data-project-id]').forEach(b => b.onclick = () => { if (!b.classList.contains('on')) lnAbrirProyecto(b.dataset.projectId); });
+  $('#lnLeft').querySelectorAll('[data-del-project]').forEach(b => b.onclick = () => lnEliminarProyecto(b.dataset.delProject, b.dataset.nombre, b));
   $('#lnArchivos').onclick = () => { LN.gestion = !LN.gestion; lnPintar(); };
   lnGestionEnlazar($('#lnMain'));
   $('#lnMain').querySelectorAll('[data-dlr]').forEach(b => b.onclick = ev => { ev.stopPropagation(); download('/api/archivos/descargar?file=x.xlsx&retirado=' + encodeURIComponent(b.dataset.dlr)); });
@@ -161,6 +162,19 @@ async function lnAbrirProyecto(id) {
     try { sessionStorage.setItem('mdc_ln_force', '1'); } catch (e) { }
     location.reload();
   } catch (e) { toast(e.message, true); LN.abriendo = false; S.cambiandoProyecto = false; $('#lnLeft').querySelectorAll('[data-project-id]').forEach(b => b.disabled = false); }
+}
+
+/* Eliminar un proyecto que no está abierto: borra su carpeta entera (MdC, registro, versiones, Anexos). Sin papelera. */
+async function lnEliminarProyecto(id, nombre, boton) {
+  const confirmar = confirmarEscribiendo(`¿Eliminar el proyecto «${nombre}»?\n\nSe borran de este PC sus MdC, su registro de cambios, sus versiones guardadas y sus Anexo 7. No se puede deshacer.`);
+  if (!confirmar) return;
+  if (boton) boton.disabled = true;
+  try {
+    const r = await api('/api/proyectos/eliminar', { method: 'POST', body: JSON.stringify({ id, confirmar }) });
+    const mb = r.bytes_liberados ? ` · ${(r.bytes_liberados / (1 << 20)).toLocaleString('es', { maximumFractionDigits: 0 })} MB liberados` : '';
+    toast(`🗑 Proyecto «${r.nombre}» eliminado${mb}`);
+    await lnCargar();
+  } catch (e) { toast(e.message, true); if (boton) boton.disabled = false; }
 }
 
 function lnCrearProyecto() {

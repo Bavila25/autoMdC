@@ -13,6 +13,7 @@ from .acceso import COOKIE, DURACION, USUARIO, Acceso, anfitrion, es_local
 from .libro import Libro
 from .proyecto import Proyecto
 from . import comparar as CMP
+from . import procesos
 from .visor import Visor, abrir_en_excel
 from .dependencias import Grafo
 from .anexo_vivo import AnexoVivo
@@ -20,11 +21,26 @@ from .catalogo_proyectos import CatalogoProyectos
 from .model import Workspace, parse_input
 from .sim import Simulador
 from .escenario import Escenarios
+from .consolidado_api import router as consolidado_router
 from .paquete import PAQ, router as paquete_router
+from .rondas import router as rondas_router
+from .traer import para_ambito, router as traer_router
+from .vinculos import NUM as VINCULO
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 app = FastAPI(title='MdC Studio')
+procesos.ajustar_gc()                       # menos pasadas del recolector (grafos de millones de objetos)
+
+
+@app.on_event('shutdown')
+def _cerrar_procesos():
+    procesos.cerrar()                       # al cerrar la app no espera lecturas a medio camino
+
+
 app.include_router(paquete_router)          # Cambios automáticos (componente aparte: app/paquete.py)
+app.include_router(traer_router)            # Traer fórmulas de otro MdC (app/traer.py)
+app.include_router(rondas_router)           # Comparativa entre dos rondas de MdC (app/rondas.py)
+app.include_router(consolidado_router)      # Los seis MdC en un solo libro, ida y vuelta (app/consolidado*.py)
 WS: Workspace = None
 SIM: Simulador = None
 ESC = Escenarios()
@@ -67,10 +83,16 @@ class AutoRecalc:
             self.timer.daemon = True
             self.timer.start()
 
+    def detener(self):
+        with self.lock:
+            if self.timer:
+                self.timer.cancel()
+            self.timer = self.cuando = None
+
     def _correr(self, w):
         import time
         self.cuando = None
-        if w is not WS:                                   # se cambió de proyecto
+        if w is not WS or not self.activo(w):             # se cambió de proyecto o se pasó a edición rápida
             return
         j = w.recalc_job
         if j.running and getattr(j, 'firma', None) is not None and w._firma() != j.firma \
@@ -111,6 +133,8 @@ def _precargar_grafos(w):
         w.clasificar_inertes()                             # ediciones ya registradas que no piden recálculo
     except Exception:                                      # noqa: BLE001
         pass
+    if w is WS:
+        procesos.congelar()                                # los grafos viven toda la sesión: el gc deja de recorrerlos
 
 
 ANEXO_SEGUIR = set()      # MdC con fórmulas editadas con «Editar en: Anexo»: su bloque pasa al Anexo al recalcular
@@ -142,6 +166,8 @@ def abrir_workspace(pid):
         carpeta = CATALOGO.carpeta(pid)
         if WS is not None and (WS.index_job.running or WS.recalc_job.running or (LIB is not None and LIB.job['running'])):
             raise ValueError('El proyecto actual está leyendo, recalculando o corriendo una tarea: espere a que termine.')
+        if WS is not None:
+            procesos.descongelar()                         # lo del proyecto anterior vuelve a poder liberarse
         w = Workspace(str(carpeta))
         WS, SIM, LIB, VIS, DEP = w, Simulador(w), Libro(w), Visor(w), w.grafo()
         threading.Thread(target=_precargar_grafos, args=(w,), daemon=True).start()
@@ -519,6 +545,8 @@ async def auto_recalc_cambiar(req: Request):
     w._save_json('config_app.json', cfg)
     if cfg['auto_recalc']:
         AUTO.programar(1)
+    else:
+        AUTO.detener()                                    # edición rápida: tampoco el que ya estaba programado
     return {'activo': AUTO.activo(w)}
 
 
@@ -639,6 +667,18 @@ def proyectos_crear(body: dict):
         raise HTTPException(400, str(e))
 
 
+@app.post('/api/proyectos/eliminar')
+def proyectos_eliminar(body: dict, req: Request = None):
+    """Borra un proyecto que no esté abierto (ni el principal). body: {id, confirmar: 'ELIMINAR'}"""
+    _anfitrion_o_403(req)
+    if CATALOGO is None:
+        raise HTTPException(503, 'Catálogo de proyectos no inicializado')
+    try:
+        return {'ok': True, **CATALOGO.eliminar(body.get('id'), body.get('confirmar', ''))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post('/api/proyectos/abrir')
 def proyectos_abrir(body: dict, req: Request = None):
     _anfitrion_o_403(req)
@@ -654,10 +694,11 @@ def archivos_descargar(file: str, retirado: str = '', comparar: str = ''):
     """Descarga un xlsx del proyecto (originales/ o, con retirado=<lote>/<archivo>, de _retirados/)."""
     w = ws()
     base = os.path.realpath(w.orig_dir)
-    p = os.path.realpath(os.path.join(w.orig_dir, archivos.RETIRADOS, retirado) if retirado
-                         else os.path.join(w.orig_dir, archivos.COMPARAR, archivos.nombre_seguro(file)) if comparar
-                         else os.path.join(w.orig_dir, archivos.nombre_seguro(file)))
-    if not p.startswith(base + os.sep) or not os.path.isfile(p) or not p.lower().endswith(archivos.EXTS):
+    p = os.path.abspath(os.path.join(w.orig_dir, archivos.RETIRADOS, retirado) if retirado
+                        else os.path.join(w.orig_dir, archivos.COMPARAR, archivos.nombre_seguro(file)) if comparar
+                        else os.path.join(w.orig_dir, archivos.nombre_seguro(file)))
+    # dentro de originales/ según la ruta real; se sirve por el camino de trabajo (puede ser el corto C:\MdC_ws)
+    if not os.path.realpath(p).startswith(base + os.sep) or not os.path.isfile(p) or not p.lower().endswith(archivos.EXTS):
         raise HTTPException(404, 'Archivo no disponible')
     return FileResponse(p, filename=os.path.basename(p))
 
@@ -727,7 +768,8 @@ async def editar(req: Request):
     w = need_ready()
     body = await req.json()
     sheet = body['sheet']
-    changes = []
+    changes, sin_adaptar = [], []
+    origen = body.get('code_origen')                     # MdC del que sale el texto: sus [n] son de ese libro
     for ch in body.get('cambios', []):
         content = ch['contenido'] if 'contenido' in ch else parse_input(ch.get('texto'))
         if ch.get('origen') and isinstance(content, str) and content.startswith('=') and ch['origen'].upper() != ch['addr'].upper():
@@ -738,8 +780,15 @@ async def editar(req: Request):
                 pass
         codes = ch.get('ambito') or ([ch['code']] if ch.get('code') else [])
         hoja = ch.get('hoja') or sheet
+        propias = None
+        if origen in w.codes and any(c != origen for c in codes) and isinstance(content, str) and content.startswith('=') \
+                and VINCULO.search(content):
+            propias, fuera = para_ambito(w, vis(), origen, hoja, ch['addr'].upper(), content, codes)
+            sin_adaptar += fuera
         for code in codes:
-            c = content
+            if propias is not None and code not in propias:
+                continue                                  # ya lo lee por su vínculo, o no se puede adaptar
+            c = content if propias is None else propias[code]
             if ch.get('copiar_de'):                       # rellenar (Ctrl+D / Ctrl+R): cada MdC desde su propia celda
                 c = _copiar_de(w.contenido_actual(code, hoja, ch['copiar_de']), ch['copiar_de'], ch['addr'])
                 if c is _SIN_CAMBIO:
@@ -781,7 +830,7 @@ async def editar(req: Request):
                 except ValueError as e:
                     anexo = {'error': str(e)}
     return {'ok': True, 'entrada': entry, 'sincronia': LIB.sincronia(sheet, entry), 'anexo': anexo,
-            'anexo_directo': anexo_directo, 'formulas_pisadas': _formulas_pisadas(entry)}
+            'anexo_directo': anexo_directo, 'formulas_pisadas': _formulas_pisadas(entry), 'sin_adaptar': sin_adaptar[:20]}
 
 
 def _formulas_pisadas(entry):
@@ -899,6 +948,9 @@ def guardar_descargar(version: str, nombres: str = '', zip: str = ''):
     clave = {p: c for c, p in v['files'].items()}
     finales, mapa = planificar([(clave.get(p, os.path.basename(p)), os.path.basename(p)) for p in rutas],
                                pedidos if isinstance(pedidos, dict) else {})
+    for c in getattr(w, 'codes', ()):                   # vínculos a MdC del proyecto que no van en el zip: igual relativos
+        f = w.by_code(c)['file']
+        mapa.setdefault(f.lower(), f)
     arc = {p: finales[clave.get(p, os.path.basename(p))] for p in rutas}
     nombre = nombre_seguro(zip, f'MdC_version_{version}.zip')
     return StreamingResponse(zip_en_flujo(rutas, arc, mapa), media_type='application/zip',
@@ -1123,6 +1175,17 @@ def _vis(fn, *a):
         raise HTTPException(400, str(e))
 
 
+@app.get('/api/lado/diferencias')
+def lado_diferencias(code: str, otro: str, sheet: str):
+    """Comparar lado a lado: celdas distintas de una hoja entre un MdC del proyecto y otro libro (ver app/lado.py)."""
+    from . import lado
+    w = need_ready()
+    try:
+        return lado.diferencias(w, vis(), code, otro, sheet)
+    except (ValueError, KeyError) as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get('/api/visor/libros')
 def visor_libros():
     return {'libros': vis().libros()}
@@ -1194,7 +1257,8 @@ async def comparar_mdc(req: Request):
         raise HTTPException(400, 'Elija dos archivos distintos.')
 
     def tarea():
-        r = CMP.comparar_mdc(pa, pb, log=L._log)
+        L._log('Leyendo los dos libros (en otro proceso: la app sigue disponible)…')
+        r = procesos.en_proceso(CMP.comparar_mdc_aparte, pa, pb)
         r['a_id'], r['b_id'], r['fecha'] = b.get('a'), b.get('b'), __import__('app.model', fromlist=['now_iso']).now_iso()
         L.guardar('comparar', r)
         L._log(f'{r["n_celdas"]} celdas distintas en {len(r["por_hoja"])} hojas · {len(r["precios"])} líneas con Fee A1 distinto')
@@ -1217,9 +1281,9 @@ async def comparar_dimensionado(req: Request):
 def descargar(ruta: str):
     """Descarga un archivo generado (solo dentro de workspace/salida)."""
     w = ws()
-    p = os.path.realpath(ruta)
+    p = os.path.abspath(ruta)
     base = os.path.realpath(w.out_dir)
-    if not p.startswith(base + os.sep) or not os.path.isfile(p) or not p.lower().endswith('.xlsx'):
+    if not os.path.realpath(p).startswith(base + os.sep) or not os.path.isfile(p) or not p.lower().endswith('.xlsx'):
         raise HTTPException(404, 'Archivo no disponible')
     return FileResponse(p, filename=os.path.basename(p),
                         media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

@@ -187,6 +187,11 @@ def _etiqueta(hoja_contenido, fila):
 MAX_FILAS = 15000           # celdas que se mandan a la pantalla (los conteos y los bloques cuentan todas)
 
 
+def comparar_mdc_aparte(pa, pb):
+    """comparar_mdc para correr en otro proceso (procesos.en_proceso): sin bitácora, que no cruza procesos."""
+    return comparar_mdc(pa, pb, log=lambda m: None)
+
+
 def comparar_mdc(pa, pb, log=print):
     log(f'Leyendo A: {os.path.basename(pa)}')
     A = _leer(pa, log)

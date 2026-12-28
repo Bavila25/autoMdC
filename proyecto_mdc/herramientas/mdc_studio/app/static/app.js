@@ -527,7 +527,7 @@ function renderGrid() {
         else txt = fmt(val);
         if (typeof val === 'number' && !S.formulas) cls += ' num';
         cls += (d.flags & 8) ? ' f' : ' k';
-        if (d.flags & 1) cls += ' d';
+        if (d.flags & 1 && !(typeof ldOn === 'function' && ldOn())) cls += ' d';   // lado a lado: manda su marca
         if (d.flags & 2) cls += ' e';
         if (d.flags & 4) cls += ' s';
         if (d.flags & 16) cls += ' ro';
@@ -540,6 +540,7 @@ function renderGrid() {
       const esAct = v === act.vr && c === act.c;
       if (esAct) cls += ' cur';
       const a = colName(c) + r, sty = estiloCelda(a, insel && !(esAct && unica));
+      if (typeof ldClase === 'function') cls += ldClase(a);
       if (S.fmt.comentarios[a]) cls += ' cm';
       if (S.pend && S.pend.has(a)) cls += ' pend';
       if (S.fmt.notas[a] && S.fmt.notas[a].nota) cls += ' nt';
@@ -688,13 +689,13 @@ function renderInspector(d) {
   box.querySelectorAll('tr[data-code]').forEach(tr => {
     const code = tr.dataset.code, inp = tr.querySelector('input');
     inp.addEventListener('keydown', ev => {
-      if (ev.key === 'Enter') { ev.preventDefault(); commit([{ addr: d.addr, texto: inp.value, ambito: [code] }], `Edición ${code} ${d.addr}`); }
+      if (ev.key === 'Enter') { ev.preventDefault(); commit([{ addr: d.addr, texto: inp.value, ambito: [code] }], `Edición ${code} ${d.addr}`, code); }
       if (ev.key === 'Escape') { inp.blur(); $('#grid').focus(); }
     });
     tr.querySelectorAll('button').forEach(b => b.onclick = () => {
       const p = d.per.find(x => x.code === code);
-      if (b.dataset.act === 'all') commit([{ addr: d.addr, texto: p.content == null ? '' : String(p.content), ambito: [...S.scope] }], `Copiar ${code} → ámbito ${d.addr}`);
-      if (b.dataset.act === 'orig') commit([{ addr: d.addr, texto: p.original == null ? '' : String(p.original), ambito: [code] }], `Restaurar original ${code} ${d.addr}`);
+      if (b.dataset.act === 'all') commit([{ addr: d.addr, texto: p.content == null ? '' : String(p.content), ambito: [...S.scope] }], `Copiar ${code} → ámbito ${d.addr}`, code);
+      if (b.dataset.act === 'orig') commit([{ addr: d.addr, texto: p.original == null ? '' : String(p.original), ambito: [code] }], `Restaurar original ${code} ${d.addr}`, code);
     });
   });
   $('#igualar').onclick = () => {
@@ -704,12 +705,16 @@ function renderInspector(d) {
 }
 
 /* ---------------------------------------------------------------- edición */
-async function commit(cambios, label = '') {
+async function commit(cambios, label = '', origen = S.active) {
   if (!cambios.length) return;
   if (cambios.some(c => !c.ambito.length)) { toast('Marque al menos un MdC en «Editar en».', true); return; }
   try {
     const anexo = S.scopeAnexo && anexoAplica();
-    const r = await api('/api/editar', { method: 'POST', body: JSON.stringify({ sheet: S.sheet, label, cambios, anexo }) });
+    const r = await api('/api/editar', { method: 'POST', body: JSON.stringify({ sheet: S.sheet, label, cambios, anexo, code_origen: origen }) });
+    if (r.sin_adaptar && r.sin_adaptar.length) {             // fórmulas con vínculos que ese MdC no puede leer
+      const f = r.sin_adaptar;
+      setTimeout(() => toast(`⚠ ${f.length} fórmula${f.length > 1 ? 's' : ''} con vínculo sin pasar: ${AL(f[0][0])} ${f[0][1]}, ${f[0][2]}`, true), 2800);
+    }
     if (!r.entrada) {
       toast('Sin cambios en el MdC (el contenido ya era ese).');
       if (r.anexo_directo) avisoAnexo(r.anexo_directo);  // con «Anexo» igual se pasa al Anexo
@@ -914,6 +919,7 @@ function bloqueDe(text) {
   return { interno, bloque: interno ? S.clip.celdas : leerTSV(text).map(r => r.map(t => ({ texto: limpiarPegado(t), valor: limpiarPegado(t) }))) };
 }
 async function pegar(text, op = {}) {
+  if (!op.directo && !op.valores && !op.operacion && !op.transponer && typeof TR !== 'undefined' && await TR.alPegar(text, op)) return;   // eran valores de fórmulas de un MdC
   // op: { valores, transponer, saltarBlancos, operacion: 'sumar'|'restar'|'multiplicar'|'dividir' }
   let { interno, bloque } = bloqueDe(text);
   const cortar = interno && S.clip.cortar;
@@ -967,7 +973,7 @@ async function pegar(text, op = {}) {
   }
   if (cambios.length > 500 && !confirm(`¿Pegar ${cambios.length} celdas en ${ALS(S.scope)}?`)) return;
   const tipo = op.operacion ? `${op.operacion} ` : op.valores ? 'valores ' : '';
-  await commit(cambios, `${cortar ? 'Mover' : 'Pegar ' + tipo}${h}×${w}${repH * repW > 1 ? ` ×${repH * repW}` : ''}${op.transponer ? ' transpuesto' : ''} → ${zonas.length > 1 ? rangoTexto(zonas) : colName(ca) + r0}${interno ? ` (desde ${S.clip.sheet === S.sheet ? '' : S.clip.sheet + '!'}${S.clip.rango})` : ''}`);
+  await commit(cambios, `${cortar ? 'Mover' : 'Pegar ' + tipo}${h}×${w}${repH * repW > 1 ? ` ×${repH * repW}` : ''}${op.transponer ? ' transpuesto' : ''} → ${zonas.length > 1 ? rangoTexto(zonas) : colName(ca) + r0}${interno ? ` (desde ${S.clip.sheet === S.sheet ? '' : S.clip.sheet + '!'}${S.clip.rango})` : ''}`, interno ? S.clip.code : S.active);
   if (cortar) { S.clip = null; renderGrid(); }
 }
 document.addEventListener('paste', ev => {
@@ -1023,10 +1029,11 @@ function menuGrilla(ev) {
   const m = $('#ctxMenu');
   m.innerHTML = `<button data-a="cortar">✂ Cortar <kbd>Ctrl+X</kbd></button><button data-a="copiar">⧉ Copiar <kbd>Ctrl+C</kbd></button>
     <button data-a="pegar">📋 Pegar <kbd>Ctrl+V</kbd></button><button data-a="especial">📋 Pegado especial… <kbd>Ctrl+Alt+V</kbd></button>
+    <button data-a="traer">ƒ Traer fórmulas de otro MdC…</button>
     <hr><button data-a="operar">± Operar sobre la selección…</button><button data-a="abajo">⤓ Rellenar hacia abajo <kbd>Ctrl+D</kbd></button><button data-a="derecha">⇥ Rellenar a la derecha <kbd>Ctrl+R</kbd></button>
     <button data-a="todo">▦ Seleccionar todo <kbd>Ctrl+A</kbd></button>
     <hr><button data-a="vaciar">Vaciar <kbd>Supr</kbd></button><button data-a="deshacer"${S.deshacer.length ? '' : ' disabled'}>↶ Deshacer <kbd>Ctrl+Z</kbd></button><button data-a="rehacer"${S.rehacer.length ? '' : ' disabled'}>↷ Rehacer <kbd>Ctrl+Y</kbd></button>`;
-  m.style.left = Math.min(ev.clientX, innerWidth - 270) + 'px'; m.style.top = Math.min(ev.clientY, innerHeight - 380) + 'px';
+  m.style.left = Math.min(ev.clientX, innerWidth - 270) + 'px'; m.style.top = Math.min(ev.clientY, innerHeight - 410) + 'px';
   m.hidden = false;
   m.onclick = async e => {
     const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
@@ -1034,6 +1041,7 @@ function menuGrilla(ev) {
     if (a === 'cortar') copySel(true); else if (a === 'copiar') copySel();
     else if (a === 'pegar') { const t = await textoPortapapeles(); if (t) pegar(t); else toast('El portapapeles está vacío.', true); }
     else if (a === 'especial') dialogoPegadoEspecial();
+    else if (a === 'traer') TR.desdeSeleccion();
     else if (a === 'operar') dialogoOperar();
     else if (a === 'abajo') rellenar('abajo');
     else if (a === 'derecha') rellenar('derecha');
@@ -1093,10 +1101,35 @@ $('#prevDiff').onclick = () => jumpDiff(-1);
 
 /* ---------------------------------------------------------------- vistas */
 document.querySelectorAll('.views button').forEach(b => b.onclick = () => setView(b.dataset.view));
-function setView(v) {
+/* «← Volver»: cada cambio de vista guarda desde dónde se salió (vista, MdC, hoja y celda) */
+const Atras = [];
+const lugar = () => ({ v: S.view, code: S.active, sheet: S.sheet, vr: S.sel.vr, c: S.sel.c, r: (S.rowMap || [])[S.sel.vr] });
+function pintarVolver() {
+  const b = $('#btnVolver'), u = Atras[Atras.length - 1];
+  b.disabled = !u;
+  const nom = u && document.querySelector(`.views button[data-view="${u.v}"]`).textContent;
+  b.title = u ? `Volver a ${nom}${u.v === 'hoja' && u.sheet ? ' · ' + u.sheet : ''} (Alt + ←)` : 'Volver a la vista anterior (Alt + ←)';
+}
+async function volver() {
+  const u = Atras.pop();
+  if (!u) return;
+  if (u.code !== S.active && S.codes.includes(u.code)) setActive(u.code);
+  setView(u.v, null);
+  if (u.v !== 'hoja' || !u.sheet) return;
+  if (S.sheet !== u.sheet) await openSheet(u.sheet);
+  if (S.rowIndex.has(u.r)) selectCell(S.rowIndex.get(u.r), u.c, true);
+}
+$('#btnVolver').onclick = volver;
+document.addEventListener('keydown', ev => {         // sin esto, Alt + ← saca de la app en el navegador
+  if (ev.altKey && !ev.ctrlKey && !ev.shiftKey && ev.key === 'ArrowLeft') { ev.preventDefault(); ev.stopPropagation(); volver(); }
+}, true);
+/* desde: lugar al que volverá el botón (por defecto, donde se está); null = no guardarlo */
+function setView(v, desde = lugar()) {
+  if (desde && desde.v !== v && S.codes.length) { Atras.push(desde); if (Atras.length > 30) Atras.shift(); }
   S.view = v;
+  pintarVolver();
   document.querySelectorAll('.views button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
-  for (const k of ['hoja', 'sim', 'paquete', 'archivos', 'libro', 'anexo', 'comparar']) $(`#${k}View`).hidden = v !== k;
+  for (const k of ['hoja', 'sim', 'paquete', 'archivos', 'libro', 'anexo', 'comparar', 'rondas']) $(`#${k}View`).hidden = v !== k;
   $('#hojaView').style.display = v === 'hoja' ? 'flex' : 'none';
   renderView(v);
 }
@@ -1104,6 +1137,7 @@ function renderView(v) {
   if (v === 'sim') renderSim(); else if (v === 'archivos') renderArchivos();
   else if (v === 'libro') renderLibro(); else if (v === 'anexo') renderAnexo();
   else if (v === 'comparar') renderComparar();
+  else if (v === 'rondas') renderRondas();
   else if (v === 'paquete') renderPaquete();
   else { renderGrid(); }
 }
@@ -1180,25 +1214,35 @@ $('#btnDescargar').onclick = async () => {
     return n + (it.por_recalcular ? ' · <b>se recalcula ahora con Excel</b>' : ' · ya recalculado');
   };
   const nRec = items.filter(it => it.cambios && it.por_recalcular).length;
+  const unico = items.filter(it => it.tipo === 'mdc').length === 6;
   box.innerHTML = `<h2>Descargar archivos <span class="sub">con las ediciones, listos para entregar</span></h2>
-    <p class="hint">Cada archivo es el mismo libro que se subió, guardado por Excel: mismo nombre y formato (hojas, gráficos, vínculos, macros), con las ediciones escritas y <b>todos los valores ya recalculados</b>. Si elige varios, van juntos en un .zip.</p>
+    ${unico ? `<div class="desc-como"><label class="tog"><input type="radio" name="descComo" value="sep" checked> <b>Cada MdC por separado</b></label>
+      <label class="tog"><input type="radio" name="descComo" value="uno"> <b>Los seis en un solo libro</b></label></div>
+      <p class="hint" id="descUno" hidden>Un Excel con las pestañas de los seis escenarios y un índice. Tarda 1-2 min y no hay que recalcular antes: ${nRec ? 'Excel calcula las ediciones pendientes al abrirlo' : 'lleva los valores ya calculados'}. El Anexo no va en este libro.</p>` : ''}
+    <div id="descSep"><p class="hint">Cada archivo es el mismo libro que se subió, guardado por Excel: mismo nombre y formato (hojas, gráficos, vínculos, macros), con las ediciones escritas y <b>todos los valores ya recalculados</b>. Si elige varios, van juntos en un .zip.</p>
     <div class="desclist">${items.map(it => `<div class="descit"><label class="tog"><input type="checkbox" value="${esc(it.id)}" checked>
       <b>${esc(nombre(it))}</b><span class="sub">${detalle(it)}</span></label>${NombresSalida.campo(it.id, it.file)}</div>`).join('')}</div>
     <div class="nomrow"><b>Nombre del .zip</b><input id="descZip" class="nomzip" spellcheck="false" autocomplete="off" placeholder="MdC_editados_AAAAMMDD_hhmmss" title="Solo si se descarga más de un archivo"></div>
     <p class="hint">Puede cambiar el nombre de cada archivo (se recuerda en este navegador). Si cambia el de un MdC, los vínculos de los otros archivos descargados que lo leen apuntan al nombre nuevo.</p>
-    ${nRec ? `<p class="hint">Hay ${nRec} MdC con ediciones sin recalcular: Excel tarda ≈ 1-4 min por MdC (dos a la vez). Puede cerrar este cuadro y seguir trabajando; la descarga se baja sola al terminar.</p>` : ''}
+    ${nRec ? `<p class="hint">Hay ${nRec} MdC con ediciones sin recalcular: Excel tarda ≈ 1-4 min por MdC (dos a la vez). Puede cerrar este cuadro y seguir trabajando; la descarga se baja sola al terminar.</p>` : ''}</div>
     <div id="descProg" class="hint" hidden></div>
     <div class="mfoot"><button class="mini" id="descTodos">Todos</button><button class="mini" id="descCambios">Solo con cambios</button>
       <button class="mini" id="descOrig" title="Volver a los nombres del proyecto">↺ Nombres originales</button>
       <span style="flex:1"></span><button class="ghost" id="descCancelar">Cerrar</button><button class="primary" id="descOk">Descargar</button></div>`;
   $('#descModal').hidden = false;
+  const esUno = () => !!box.querySelector('input[name=descComo][value=uno]:checked');
+  box.querySelectorAll('input[name=descComo]').forEach(x => x.onchange = () => {
+    $('#descUno').hidden = !esUno(); $('#descSep').hidden = esUno();
+    for (const b of ['descTodos', 'descCambios', 'descOrig']) $('#' + b).hidden = esUno();
+  });
   const marcar = f => box.querySelectorAll('input[type=checkbox]').forEach((c, i) => c.checked = f(items[i]));
   $('#descOrig').onclick = () => { NombresSalida.originales(box); $('#descZip').value = ''; };
   $('#descTodos').onclick = () => marcar(() => true);
   $('#descCambios').onclick = () => marcar(it => it.cambios > 0);
   $('#descCancelar').onclick = () => { $('#descModal').hidden = true; };
   $('#descOk').onclick = async () => {
-    const ids = [...box.querySelectorAll('input:checked')].map(c => c.value);
+    if (esUno()) { $('#descModal').hidden = true; await CO.abrir(); return CO.exportar(false, true); }
+    const ids = [...box.querySelectorAll('input[type=checkbox]:checked')].map(c => c.value);
     if (!ids.length) return toast('Elija al menos un archivo.', true);
     const nombres = NombresSalida.tomar(box, ids), zip = $('#descZip').value.trim();
     try { await api('/api/descargar/preparar', { method: 'POST', body: JSON.stringify({ ids, nombres, zip }) }); }
@@ -1279,8 +1323,9 @@ async function abrirRegistro() {
   });
 }
 async function openAt(sheet, addr, code) {
+  const desde = lugar();
   if (code && S.codes.includes(code) && code !== S.active) setActive(code);
-  setView('hoja');
+  setView('hoja', desde);
   if (S.sheet !== sheet) await openSheet(sheet);
   goTo(addr);
 }

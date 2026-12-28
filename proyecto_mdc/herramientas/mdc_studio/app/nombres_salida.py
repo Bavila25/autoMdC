@@ -2,16 +2,18 @@
 
 - nombre_seguro: quita carpetas y caracteres que Windows no acepta, y conserva la extensión del original
   (un .xlsx sigue siendo .xlsx aunque se borre o cambie la extensión al escribir).
-- planificar: nombres finales sin repetidos, más el mapa nombre original → nombre nuevo.
+- planificar: nombres finales sin repetidos, más el mapa nombre original → nombre final de todos los archivos.
 - reapuntar_vinculos: los MdC se leen entre sí por vínculo externo (los escenarios leen el Indep, el Integral lee
-  Can+Inf). Si uno cambia de nombre, los demás archivos de la misma salida que lo leían pasan a apuntar al nombre
-  nuevo. Si no, Excel buscaría el archivo con el nombre viejo al actualizar vínculos.
+  Can+Inf). Un vínculo a otro archivo de la misma salida pasa a ser relativo: solo el nombre final, sin carpeta.
+  Así Excel lo busca en la carpeta donde se dejó la entrega, y la fórmula no arrastra la ruta de quien lo armó
+  (https://…sharepoint.com/…/[MdC.xlsx]LS1 o C:\\Users\\…\\Downloads\\[MdC.xlsx]LS1). Con un nombre cambiado,
+  apunta además al nombre nuevo.
 """
 import os
 import re
 import zipfile
-from urllib.parse import quote, unquote
-from xml.sax.saxutils import escape
+from urllib.parse import unquote
+from xml.sax.saxutils import escape, unescape
 
 PROHIBIDOS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 EXT_CONOCIDAS = re.compile(r'\.(xlsx|xlsm|xlsb|xls|zip|csv)$', re.I)
@@ -48,33 +50,45 @@ def unicos(nombres):
 
 def planificar(originales, pedidos=None):
     """originales: [(clave, nombre original)]; pedidos: {clave: nombre elegido}.
-    -> ({clave: nombre final}, {nombre original en minúsculas: nombre final} de los que cambian)."""
+    -> ({clave: nombre final}, {nombre original en minúsculas: nombre final} de todos, cambien o no)."""
     pedidos = pedidos or {}
     finales = unicos([nombre_seguro(pedidos.get(k), o) for k, o in originales])
     nombres = {k: f for (k, _), f in zip(originales, finales)}
-    mapa = {o.lower(): f for (_, o), f in zip(originales, finales) if f != o}
+    mapa = {o.lower(): f for (_, o), f in zip(originales, finales)}
     return nombres, mapa
 
 
+def _relativo(nombre):
+    """Nombre de archivo como Excel lo escribe en un vínculo relativo: espacios como %20, acentos tal cual."""
+    return nombre.replace('%', '%25').replace(' ', '%20').replace('#', '%23')
+
+
 def _nuevo_destino(raw, mapa):
-    """Destino de un vínculo (tal como está en el XML) con el nombre de archivo cambiado, o None si no cambia."""
-    t = raw.decode('utf-8')
-    corte = max(t.rfind('/'), t.rfind('\\')) + 1
-    carpeta, archivo = t[:corte], t[corte:]
+    """Destino relativo (solo el nombre final) de un vínculo a un archivo de `mapa`, o None si no es de la salida o
+    ya está así. `raw` es el Target tal como está en el XML (con &amp;…, %20, ?versión de SharePoint…)."""
+    t = unescape(raw.decode('utf-8'))
+    sin_q = t.split('?')[0]
+    archivo = re.split(r'[\\/]', sin_q)[-1]
     nuevo = mapa.get(unquote(archivo).lower())
     if nuevo is None:
         return None
-    if unquote(archivo) != archivo:                                   # venía codificado (%20…): igual
-        nuevo = quote(nuevo)
-    return (carpeta + escape(nuevo, {'"': '&quot;'})).encode('utf-8')
+    nuevo = _relativo(nuevo)
+    if nuevo == t:
+        return None
+    return escape(nuevo, {'"': '&quot;'}).encode('utf-8')
 
 
 def reapuntar_vinculos(src, dst, mapa):
-    """Copia `src` en `dst` (ruta o archivo abierto) con los vínculos externos a archivos de `mapa` apuntando al nombre
-    nuevo. -> n.º de vínculos cambiados. Si no hay ninguno, no escribe nada y devuelve 0."""
+    """Copia `src` en `dst` (ruta o archivo abierto) con los vínculos externos a archivos de `mapa` como vínculo
+    relativo al nombre final. -> n.º de vínculos cambiados. Si no hay ninguno, no escribe nada y devuelve 0.
+    Un archivo que no es un libro .xlsx/.xlsm válido (no es un zip) tampoco se toca: va tal cual."""
     if not mapa:
         return 0
-    with zipfile.ZipFile(src) as zi:
+    try:
+        zi = zipfile.ZipFile(src)
+    except zipfile.BadZipFile:
+        return 0
+    with zi:
         nuevos = {}
         for n in zi.namelist():
             if not RELS_VINCULO.match(n):

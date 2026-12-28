@@ -21,6 +21,26 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 LARGO_MAX_WORKSPACE = 60
 
 
+ALIAS_CORTO = os.path.join(os.environ.get('SystemDrive', 'C:') + os.sep, 'MdC_ws')
+
+
+def alias_corto(ws):
+    """Camino corto a la misma carpeta de trabajo: una unión de Windows (mklink /J) en C:\\MdC_ws que apunta a ella.
+    No mueve ni copia nada; solo acorta las rutas (unos 45 caracteres), para que los MdC de nombre largo quepan en el
+    límite de Windows (260) y de Excel (218). Si no se puede crear, o C:\\MdC_ws ya es otra carpeta: None."""
+    if os.name != 'nt':
+        return None
+    import subprocess
+    try:
+        if os.path.exists(ALIAS_CORTO):
+            return ALIAS_CORTO if os.path.samefile(ALIAS_CORTO, ws) else None
+        subprocess.run(['cmd', '/c', 'mklink', '/J', ALIAS_CORTO, os.path.abspath(ws)],
+                       check=True, capture_output=True)
+        return ALIAS_CORTO if os.path.samefile(ALIAS_CORTO, ws) else None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
 def tiene_libros(ws):
     """¿Ya hay MdC o Anexos en esa carpeta de trabajo (en ella o en algún proyecto)? Entonces no se cambia de carpeta."""
     for raiz, _dirs, files in os.walk(ws):
@@ -96,6 +116,13 @@ if __name__ == '__main__':
             print(f'La carpeta de la app está muy adentro ({len(a.workspace)} caracteres): con los nombres largos de '
                   f'los MdC, Windows y Excel no podrían abrir los archivos. Uso como carpeta de trabajo: {corto}')
             a.workspace = corto
+        elif os.name == 'nt' and len(a.workspace) > 30:
+            # ya tiene libros: no se mueve, se entra por un camino corto. Umbral bajo porque cada proyecto suma
+            # \proyectos\<id de 32>\ (43 caracteres) y un MdC «…_penalidades.xlsx» ya no cabía con 54
+            corto = alias_corto(a.workspace)
+            if corto:
+                print(f'Carpeta de trabajo por el camino corto {corto} (es la misma: {a.workspace})')
+                a.workspace = corto
     if os.name == 'nt' and len(os.path.abspath(a.workspace)) > LARGO_MAX_WORKSPACE:
         print(f'Ojo: la carpeta de trabajo tiene {len(os.path.abspath(a.workspace))} caracteres; con los nombres '
               'largos de los MdC puede pasar el límite de Windows (260) o de Excel (218). Conviene una más corta.')

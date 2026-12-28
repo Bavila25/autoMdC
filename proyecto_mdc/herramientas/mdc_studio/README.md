@@ -231,6 +231,20 @@ y no los incluyó en «Editar en», la app ofrece «Propagar a …», incluido e
 
 **Anexo 7** (paso 2): ver la sección 13.
 
+**Traer fórmulas de otro MdC** (clic derecho en la grilla → *ƒ Traer fórmulas de otro MdC…*): para cuando faltan fórmulas
+o alguien dejó valores encima, sin copiar desde Excel.
+- Se elige de dónde (el Indep por defecto; también los archivos «para comparar» y los retirados), el rango y en qué MdC.
+  La vista previa muestra cada celda antes y después, con el valor estimado. Nada cambia hasta confirmar; Ctrl+Z lo deshace.
+- **Al pegar valores** («S/ 126.841,66»), si todos calzan con fórmulas de un MdC, la app dice de cuál son y ofrece traer
+  las fórmulas. Los libros «para comparar» entran en esa búsqueda después de abrirlos una vez.
+- En *Comparar*, cada bloque tiene «Traer las fórmulas de este bloque…».
+- **Vínculos externos**: `[22]` es un archivo distinto en cada MdC. La app traduce cada uno por el archivo al que apunta:
+  una versión vieja de un MdC pasa a su archivo actual del proyecto; si apunta al propio destino queda sin vínculo; si el
+  destino no tiene el vínculo, se agrega al guardar. Lo mismo al escribir una fórmula con vínculo en varios MdC a la vez.
+  Si la fórmula ya es la misma, no se toca (no se corta el vínculo al Indep).
+- No se trae, y se dice por qué: vínculo roto, `#REF!`, hoja o nombre definido que el destino no tiene, fórmulas
+  matriciales y las columnas corridas del Dimensionamiento del Integral. Los datos fijos del rango tampoco.
+
 ## 9. Proyecto y archivos (pantalla previa) · Comparar
 
 **📁 Proyecto** (se abre al iniciar; se puede desactivar con «Mostrar al iniciar»):
@@ -269,6 +283,27 @@ Sin la casilla, si el archivo es (por el nombre) del mismo escenario que uno del
   Mesa de Ayuda y Mesa Móvil del Dimensionamiento (promedio de la curva mensual), con la equivalencia L1 Agent ↔
   Analista nivel 1.
 
+**Comparativa** (dos rondas completas, p. ej. Ronda 2 contra Ronda 3):
+- Por cada lado se sube el .zip o la carpeta, se elige una ronda guardada o se usan los MdC del proyecto, y se le pone su
+  número. La app reconoce cada MdC por su nombre; se puede corregir qué MdC es cada archivo y cuál se usa. Las carpetas
+  `OLD` no se usan, y si hay dos archivos del mismo MdC (Mg20 y Mg26) el otro queda de referencia.
+- **Qué se editó** va primero: servicios (hojas 02 a 05 y líneas de PRICING), perfiles (Dimensionamiento) e ítems (Costos
+  Relacionados), cada uno por su nombre, con antes → después y en qué MdC. Distingue agregado, quitado, cambiado (otro nombre,
+  nivel o tipo) y editado (cantidad, meses, transición, salario, tarifa, precio o dotación). Las filas se emparejan por lo que
+  son, no por su número. ✓ si quedó igual en los MdC que lo llevan o sigue a otra hoja por fórmula; ▲ si falta en alguno, si
+  cambió el nombre o nivel sin cambiar salario ni tarifa, si un dato era fórmula y ahora está escrito a mano, o si unos MdC
+  usan la fórmula nueva y otros la anterior. Un motivo repetido en 3 o más filas se junta y se puede aclarar de una vez.
+- Después, la tabla de fórmulas y coherencia por hoja, y al final, plegados, el precio y los porcentajes.
+- **✓** = el cambio se entiende: número que pasó a fórmula, misma corrección en todos los MdC, FTE repartidos entre
+  perfiles parecidos, costo que se movió de hoja, precio que sigue a FTE, tasas, costos o margen, o un comentario del equipo.
+- **▲** = por revisar: fórmula perdida, error nuevo, cambio que falta en un MdC, columna pegada desde otro MdC, mes 1 distinto
+  de la cantidad, cambios de año corridos, número que se aleja mucho, vínculo a una versión vieja o motivo no encontrado.
+  Que un valor suba o baje no es alarma.
+- Clic en una fila: el porqué, las celdas antes y después, y una nota; si la nota aclara el cambio, el ▲ pasa a ✓.
+- *Descargar informe en Excel*: resumen, qué se editó, tabla de ✓ y ▲, precio por línea, tarifas y comentarios del equipo.
+- Las rondas se guardan en `<workspace>/rondas/`, aparte de los proyectos; no tocan los MdC. El motor está en
+  `app/comparativa.py` y `app/ediciones.py` («Qué se editó»); las rondas y la API, en `app/rondas.py`; el Excel, en `app/rondas_excel.py`.
+
 Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studio/`).
 
 ## 10. Vista MdC con un segundo libro al lado
@@ -281,6 +316,24 @@ Pruebas: `python -m unittest tests.test_projects` (desde `herramientas/mdc_studi
   - el Dimensionado o un archivo «para comparar», en solo lectura.
 - **Abrir en Excel** abre el archivo en el Excel del equipo donde corre la app. Si edita un MdC en Excel y lo guarda,
   use **⟳ Releer archivos** en *Archivos* para que la app lo vuelva a leer.
+
+**Comparar lado a lado** (`app/lado.py`, `app/static/lado.js`): con otro MdC del proyecto o un archivo «para comparar» a
+la derecha, las celdas distintas de la hoja se marcan **en los dos lados**, celda por celda:
+- rojo = fórmula o dato distinto; naranja = mismo contenido y otro valor; azul = solo a la izquierda; morado = solo a la
+  derecha. La marca va encima de los colores de Excel. Se activa con «≠ Comparar» (queda recordado).
+- **En vivo**: la izquierda cuenta con las ediciones de la app; al editar, deshacer, recalcular, cambiar de hoja o de MdC
+  se vuelve a comparar (unos 0,1 s por hoja). Un valor que espera el recálculo (⟳) no se compara hasta tenerlo.
+- Mientras compara, las dos grillas quedan **a la par**: mismo alto, la derecha con los anchos de columna de la izquierda
+  y desplazamiento conjunto en los dos sentidos (la fila N junto a la fila N). La barra de la comparación va a todo el
+  ancho, con la celda elegida del otro lado (contenido y valor); el panel derecho oculta su barra ƒx y sus notas.
+- **◀ ▶** de arriba (o F8 / Mayús+F8) recorren estas diferencias y las marcan en los dos lados; un clic en un tipo
+  («267 valor») hace que recorran solo ese tipo. **⇐ Traer a …** copia lo seleccionado tal como está a la derecha (abre
+  «Traer fórmulas», con vista previa).
+- Los vínculos se comparan por el MdC al que apuntan, no por su número [n]; un vínculo al libro del otro lado cuenta como
+  referencia local (en EU+Can `=[Indep]LS1!G246` es la misma celda que `=LS1!G246` en el Indep).
+- Con un archivo a la derecha, la hoja sigue a la de la izquierda.
+- Desde *Comparar*: **◫ Ver lado a lado** junto a «Comparar» (A y B; el que es del proyecto va a la izquierda) y en cada
+  bloque del resultado, que abre directo esa zona.
 
 ## 11. Colores y comentarios
 
@@ -424,3 +477,57 @@ El historial guarda cada ejecución (`paquetes_historial.json`).
 
 Código: `app/paquete.py` (lógica y rutas `/api/paquete/*`), `static/paquete.js` y `static/paquete.css`.
 Pruebas: `python -m pytest tests/test_paquete.py`. Usan libros sintéticos; una de ellas, si hay Excel, hace todo el ciclo con recálculo real: sueldos +10 % y el mismo precio → el precio real queda igual y el margen baja.
+
+## 16. Edición rápida y un solo libro
+
+**⚡ Edición rápida** (cabecera): mientras está encendida, los cambios se guardan al instante y no se recalcula en cada uno.
+La barra amarilla dice cuántas celdas y qué MdC esperan el recálculo. «Editar en todos» aplica lo que escriba a los seis;
+«Recalcular ahora» hace un recálculo sin salir; «Terminar y recalcular» recalcula una sola vez con todo lo acumulado.
+
+**📚 Un solo libro**: los seis MdC de la ronda en un único `.xlsx`, para editarlos juntos en Excel.
+
+1. *Exportar*: arma `workspace/…/salida/consolidados/Consolidado_RondaX_fecha.xlsx` (1-3 min, unos 50 MB). Una hoja
+   «Índice» lleva a cada escenario; las pestañas son `Indep …`, `Bloques …`, `EU+Can …`, `EU+Inf …`, `Can+Inf …` e
+   `Integral …`. Lleva las ediciones que ya tenga la app. Excel tarda unos 2 min en abrirlo; después cada edición, 2-3 s.
+   **Un MdC a la vez, sin macros**: cada escenario empieza con una pestaña de color `▶ Indep`, `▶ Bloques`… (enlaces a sus
+   hojas), y el libro trae vistas personalizadas `0 Todos los MdC`, `1 Indep` … `6 Integral`. En Excel: *Vista › Vistas
+   personalizadas › «3 EU+Can» › Mostrar* deja el Índice, las seis `▶` y solo las hojas de EU+Can (sin cambiar zoom,
+   cuadrícula ni paneles). Para un clic: clic derecho en «Vistas personalizadas» › *Agregar a la barra de acceso rápido*.
+   Si un MdC usa cálculo iterativo (referencias circulares), el consolidado itera entero y lo avisa.
+2. *Editar y guardar* en Excel, como `.xlsx`.
+3. *Traer los cambios*: muestra celda por celda lo que cambió en cada MdC. Nada se aplica hasta confirmar; al confirmar queda
+   **una** entrada en el Registro (Ctrl+Z la deshace entera) y una versión nueva. Con «Recalcular al aplicar», un recálculo
+   de los MdC afectados.
+4. *Descargar*: cada MdC por separado, con su formato de siempre, o los seis en un solo libro.
+
+Se conserva: fórmulas, valores, estilos, anchos, combinadas, formatos condicionales, validaciones, comentarios, gráficos,
+tabla dinámica, configuración de impresión y vínculos externos. Los originales no se tocan.
+
+Límites:
+- Vuelven valores y fórmulas. Los cambios de formato, comentarios o gráficos hechos en el consolidado no vuelven.
+- Son conflicto y no se aplican: filas o columnas insertadas o eliminadas, fórmulas matriciales y fórmulas que leen otro
+  escenario. Si la app también cambió la celda después de exportar, se elige cuál vale («Usar el de Excel»).
+- Un cambio en el Indep no pasa solo a los demás dentro del consolidado: entre MdC siguen los vínculos de siempre.
+- Se rechaza un libro sin la hoja oculta `_MDC_MAP`, de otra ronda, con pestañas borradas o cuyo original cambió después.
+- No viajan (los MdC sí los conservan): propiedades de SharePoint y del documento, panel de complementos y nombres
+  definidos que nadie usa. El Anexo no va en el libro.
+
+Código: `app/consolidado.py` (unión a nivel de paquete, sin Excel ni openpyxl), `app/consolidado_importar.py` (vuelta),
+`app/consolidado_api.py` y `static/consolidado.js`. Pruebas: `tests/test_consolidado.py`.
+
+## 17. Rendimiento en equipo (varias personas en la misma app)
+
+La app atiende a todos en un solo proceso de Python. Para que el trabajo pesado de uno no trabe a los demás
+(`app/procesos.py`):
+- **Guardar versión** toma las ediciones al instante y escribe los MdC sin retener el proyecto, varios a la vez en
+  procesos aparte: antes, quien editaba mientras otro guardaba esperaba todo el guardado (~14 s con 6 MdC); ahora no
+  espera, y guardar tarda ~5 s. Lo editado durante el guardado queda para la próxima versión. Lo mismo vale para el
+  guardado que hace el recálculo antes de empezar.
+- **Libros abiertos al lado** (archivos para comparar, Dimensionado, Anexo) se leen en otro proceso y quedan en caché en
+  `.cache/visor/` (se renueva sola si el archivo cambia; guarda los últimos 30): la segunda vez, también tras reiniciar
+  la app, abren al instante. **Comparar** (A contra B) también lee en otro proceso.
+- **Recolector de basura**: menos pasadas y los grafos congelados tras la precarga; con los grafos en memoria, abrir
+  una hoja nueva tardaba hasta 0,8 s más (Dimensionamiento: 0,78 → 0,03 s).
+- Si el equipo no permite procesos aparte, todo corre como antes, en el mismo proceso.
+
+Pruebas: `tests/test_procesos.py`.

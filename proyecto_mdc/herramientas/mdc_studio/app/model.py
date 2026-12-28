@@ -25,7 +25,8 @@ from collections import OrderedDict
 from openpyxl.formula.tokenizer import Tokenizer
 from openpyxl.utils import column_index_from_string as ci, get_column_letter as gl
 
-from . import cachepk, xlsx_io
+from . import cachepk, procesos, xlsx_io
+from .vinculos import mismo_vinculo, preparar as preparar_vinculos
 from .xlsx_io import is_formula, split_addr
 
 KNOWN = [  # patrón en nombre de archivo -> código, nombre, color
@@ -85,6 +86,12 @@ def canon(v):
     if isinstance(v, (int, float)):
         return float(v)
     return v
+
+
+def igual(a, b):
+    """Mismo contenido dentro de UN MdC. canon() ignora el número de los vínculos ([22] es otro archivo en cada libro);
+    en el mismo libro, [22] y [25] sí son archivos distintos."""
+    return canon(a) == canon(b) and mismo_vinculo(a, b)
 
 
 META_VERSION = 1          # subir si cambia lo que calcula _build_meta (invalida su caché en disco)
@@ -250,6 +257,7 @@ class Workspace:
         for d in (self.orig_dir, self.out_dir, self.cache_dir):
             os.makedirs(d, exist_ok=True)
         self.lock = threading.RLock()
+        self._guardando = threading.Lock()    # una «Guardar versión» a la vez (sin frenar las ediciones)
         self.index_job = Job('indexado')
         self.recalc_job = Job('recalculo')
         self.mdcs, self.others = [], []
@@ -286,8 +294,12 @@ class Workspace:
 
     def _save_json(self, name, data):
         tmp = self._p(name + '.tmp')
+        # el registro y las versiones crecen a cientos de KB y se escriben en cada edición: compactos, que json los
+        # escribe ~3 veces más rápido (con sangría no usa su versión en C)
+        grande = name in ('journal.json', 'versiones.json')
         with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=1)
+            json.dump(data, fh, ensure_ascii=False, indent=None if grande else 1,
+                      separators=(',', ':') if grande else None)
         os.replace(tmp, self._p(name))
 
     # ------------------------------------------------------------------ descubrimiento
@@ -815,7 +827,10 @@ class Workspace:
                             row = cells[a] = [[None, None, 0] for _ in range(n)]
                         row[i][1] = v
             idx = {c: i for i, c in enumerate(self.codes)}
-            for a in self._edited_sheets.get(sheet, ()):
+            editadas = self._edited_sheets.get(sheet, ())
+            # una vez por MdC, no por celda: con miles de celdas editadas, armar la hoja tardaba ~10 s
+            vo = {code: self._values_override(code, sheet) for code in self.codes} if editadas else {}
+            for a in editadas:
                 for code in self.codes:
                     ov = self.overlay.get((code, sheet, a))
                     if ov is None:
@@ -827,7 +842,7 @@ class Workspace:
                     content, eid = ov
                     row[i][0] = content
                     row[i][2] |= 1
-                    vals_r, included = self._values_override(code, sheet)
+                    vals_r, included = vo[code]
                     if included is None or eid not in included:
                         row[i][2] |= 2
                         row[i][1] = None if is_formula(content) else content
@@ -1063,7 +1078,7 @@ class Workspace:
                 if isinstance(before, dict):
                     raise ValueError(f'{addr} es parte de una fórmula matricial; edítela en Excel.')
                 after = ch['content']
-                if canon(before) == canon(after) and is_formula(before) == is_formula(after):
+                if igual(before, after) and is_formula(before) == is_formula(after):
                     continue
                 cells.append({'code': code, 'sheet': hoja, 'addr': addr, 'before': before, 'after': after})
             if not cells:
@@ -1081,6 +1096,11 @@ class Workspace:
         cur = self.overlay.get((code, sheet, addr.upper()))
         return cur[0] if cur else self.original_content(code, sheet, addr.upper())
 
+    def valor_actual(self, code, sheet, addr):
+        """Valor de una celda hoy: lo editado si es un dato; si es fórmula, el último calculado."""
+        c = self.contenido_actual(code, sheet, addr)
+        return c if c is not None and not is_formula(c) and not isinstance(c, dict) else self._valor_base(code, sheet, addr)
+
     def rehacer(self, entry):
         """Vuelve a aplicar una entrada deshecha (Ctrl+Y). Solo si sus celdas siguen como las dejó el deshacer."""
         with self.lock:
@@ -1091,7 +1111,7 @@ class Workspace:
             for c in entry['cells']:
                 if c['code'] not in self.codes:
                     raise ValueError(f"El MdC {c['code']} ya no está en el proyecto.")
-                if canon(self.contenido_actual(c['code'], c['sheet'], c['addr'])) != canon(c['before']):
+                if not igual(self.contenido_actual(c['code'], c['sheet'], c['addr']), c['before']):
                     raise ValueError(f"{c['sheet']}!{c['addr']} cambió después de deshacer; no se puede rehacer.")
             e = {'id': entry['id'], 'ts': now_iso(), 'label': entry.get('label', ''),
                  'cells': [{k: c[k] for k in ('code', 'sheet', 'addr', 'before', 'after')} for c in entry['cells']]}
@@ -1115,7 +1135,7 @@ class Workspace:
         for (code, s, a), (content, eid) in self.overlay.items():
             if code not in out:   # MdC retirado del espacio de trabajo
                 continue
-            if canon(content) == canon(self.original_content(code, s, a)):
+            if igual(content, self.original_content(code, s, a)):
                 continue
             out[code]['celdas'] += 1
             if eid not in saved:
@@ -1143,14 +1163,15 @@ class Workspace:
         """{hoja: {celda: contenido}} del registro que dejan ese MdC distinto de su original."""
         edits = {}
         for (c, s, a), (content, _) in self.overlay.items():
-            if c == code and canon(content) != canon(self.original_content(c, s, a)):
+            if c == code and not igual(content, self.original_content(c, s, a)):
                 edits.setdefault(s, {})[a] = content
         return edits
 
-    def escribir_editado(self, m, dst):
+    def escribir_editado(self, m, dst, edits=None, aparte=False):
         """Copia del MdC con las ediciones del registro, escrita en el XML: mismo archivo que el original (formato,
-        gráficos, vínculos, macros) salvo esas celdas; Excel recalcula al abrir. -> n.º de celdas editadas."""
-        edits = self.ediciones(m['code'])
+        gráficos, vínculos, macros) salvo esas celdas; Excel recalcula al abrir. -> n.º de celdas editadas.
+        edits: las ediciones ya tomadas (si no, las del registro ahora). aparte: escribir en otro proceso."""
+        edits = self.ediciones(m['code']) if edits is None else edits
         if not edits:
             copiar_liviano(m['path'], dst)              # p. ej. en cada versión: los MdC sin cambios no ocupan disco
             return 0
@@ -1158,30 +1179,59 @@ class Workspace:
         for s in edits:
             d = self._sheet(m, s) or {}
             translated[s] = {a: e[0] for a, e in d.items() if is_formula(e[0])}
-        xlsx_io.write_package(m['path'], dst, edits, translated)
+        edits, plan = preparar_vinculos(self, m['code'], m['path'], edits)
+        if aparte:
+            procesos.en_proceso(xlsx_io.write_package, m['path'], dst, edits, translated, plan)
+        else:
+            xlsx_io.write_package(m['path'], dst, edits, translated, plan)
         return sum(len(v) for v in edits.values())
 
     def save_version(self, note=''):
-        with self.lock:
-            vid = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-            vdir = os.path.join(self.out_dir, vid)
-            os.makedirs(vdir, exist_ok=True)
-            files = {}
-            for m in self.mdcs:
-                dst = os.path.join(vdir, m['file'])
-                self.escribir_editado(m, dst)
-                files[m['code']] = dst
+        """Escribe los MdC con lo editado en una carpeta de versión. Las ediciones se toman con el candado (al
+        instante) y los archivos se escriben sin él, varios a la vez en procesos aparte: antes, quien editaba mientras
+        otro guardaba esperaba todo el guardado (~14 s con 6 MdC). Lo editado durante el guardado queda para la
+        próxima versión (la firma de esta es la de lo que lleva)."""
+        with self._guardando:
+            with self.lock:
+                vid = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+                while os.path.exists(os.path.join(self.out_dir, vid)) or any(x['id'] == vid for x in self.versions):
+                    vid += '_'                             # dos versiones en el mismo segundo
+                vdir = os.path.join(self.out_dir, vid)
+                os.makedirs(vdir, exist_ok=True)
+                mdcs = [dict(m) for m in self.mdcs]
+                foto = {m['code']: self.ediciones(m['code']) for m in mdcs}
+                registro, entries, firma = self.journal_csv(), [e['id'] for e in self.journal], self._firma()
+            files = {m['code']: os.path.join(vdir, m['file']) for m in mdcs}
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=max(1, procesos.MAX_PROCESOS)) as ex:
+                for f in [ex.submit(self.escribir_editado, m, files[m['code']], foto[m['code']], True) for m in mdcs]:
+                    f.result()                             # un error se propaga igual que antes
             with open(os.path.join(vdir, 'registro_cambios.csv'), 'w', encoding='utf-8-sig', newline='') as fh:
-                fh.write(self.journal_csv())
+                fh.write(registro)
             v = {'id': vid, 'ts': now_iso(), 'dir': vdir, 'note': note, 'files': files,
-                 'entries': [e['id'] for e in self.journal], 'recalc': None, 'firma': self._firma()}
-            self.versions.append(v)
-            self._save_json('versiones.json', self.versions)
+                 'entries': entries, 'recalc': None, 'firma': firma}
+            with self.lock:
+                self.versions.append(v)
+                self._save_json('versiones.json', self.versions)
             return v
 
     # ------------------------------------------------------------------ recálculo con LibreOffice
+    _soffice_memo = (0.0, None)
+
     @staticmethod
     def soffice_path():
+        """Ruta de LibreOffice o None. Se recuerda 60 s: buscar en el PATH tarda ~0,1 s y /api/estado lo pide en
+        cada consulta (cada 1–2,5 s por persona conectada)."""
+        import time
+        hora, p = Workspace._soffice_memo
+        if time.monotonic() - hora < 60:
+            return p
+        p = Workspace._buscar_soffice()
+        Workspace._soffice_memo = (time.monotonic(), p)
+        return p
+
+    @staticmethod
+    def _buscar_soffice():
         for name in ('soffice', 'libreoffice'):
             p = shutil.which(name)
             if p:
@@ -1266,12 +1316,19 @@ class Workspace:
         threading.Thread(target=self._recalc, args=(v,), daemon=True).start()
 
     def _firma(self):
-        """Por MdC, las entradas del registro que lo afectan: si cambia, ese MdC necesita recalcularse."""
-        f = {c: set() for c in self.codes}
-        for (c, s, a), (_, eid) in self.overlay.items():
-            if c in f and (c, s, a, eid) not in self._inertes:
-                f[c].add(eid)
-        return {c: sorted(v) for c, v in f.items()}
+        """Por MdC, las entradas del registro que lo afectan: si cambia, ese MdC necesita recalcularse.
+        Se guarda mientras no cambien el registro, las ediciones inertes ni los MdC (recorrer el registro en cada
+        llamada hacía lenta la grilla tras editar). Devuelve una copia: quien la reciba puede guardarla o cambiarla."""
+        ov = self.overlay
+        clave = (id(ov), len(ov), len(self._inertes), tuple(self.codes))
+        memo = getattr(self, '_firma_memo', None)
+        if memo is None or memo[0] != clave or memo[1] is not ov:
+            f = {c: set() for c in self.codes}
+            for (c, s, a), (_, eid) in ov.items():
+                if c in f and (c, s, a, eid) not in self._inertes:
+                    f[c].add(eid)
+            memo = self._firma_memo = (clave, ov, {c: sorted(v) for c, v in f.items()})
+        return {c: list(v) for c, v in memo[2].items()}
 
     def codigos_pendientes(self):
         """MdC cuyo registro de cambios no coincide con la última versión recalculada."""

@@ -179,7 +179,7 @@ function crearVisor(px, opc = {}) {
         if (V.tipo === 'code') {
           const val = x[2][S.codes.indexOf(V.code)], shown = x[3], fl = x[4];
           txt = V.formulas && fl & 8 ? shown : (val ?? (fl & 8 ? '' : shown));
-          if (fl & 1) cls += ' d';
+          if (fl & 1 && !(!V.anexo && typeof ldOn === 'function' && ldOn())) cls += ' d';
           if (fl & 8) cls += ' f';
         } else {
           const shown = x[2], val = x[3], fl = x[4];
@@ -190,6 +190,7 @@ function crearVisor(px, opc = {}) {
         }
         if (typeof txt === 'number') cls += ' n';
         const addr = colName(c) + r;
+        if (!V.anexo && typeof ldClase === 'function') cls += ldClase(addr);
         const ex = V.fmt.excel[addr], nt = V.fmt.notas[addr], cm = V.fmt.comentarios[addr];
         let sty = '';
         const bg = (nt && nt.color) || (S.verColores && ex && ex[0] ? '#' + ex[0] : null);
@@ -421,8 +422,10 @@ function p2Toggle(on) {
   $('#insp').hidden = P2.on;
   $('#btnPane2').classList.toggle('on', P2.on);
   $('#btnPane2').textContent = P2.on ? '◫ Cerrar el panel derecho' : '◫ Ver otro al lado';
-  if (P2.on) P2.init(); else renderGrid();
+  const listo = P2.on ? P2.init() : null;
+  if (!P2.on) renderGrid();
   setTimeout(() => { renderGrid(); if (P2.on) P2.render(); }, 30);
+  return listo;                                             // se puede esperar a que abra su libro
 }
 function p2Ancho(on) {
   P2.ancho = on;

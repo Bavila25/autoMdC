@@ -77,15 +77,32 @@ class ReapuntarTests(unittest.TestCase):
         self.src = os.path.join(self.tmp.name, BLQ)
         crear_mdc(self.src)
 
-    def test_relativo_codificado_y_con_carpeta(self):
-        for target, esperado in ((IND, 'Indep final.xlsx'),
-                                 (IND.replace('_', '%5F'), 'Indep%20final.xlsx'),
-                                 ('file:///C:\\Proy\\' + IND, 'file:///C:\\Proy\\Indep final.xlsx')):
+    def test_queda_relativo_sin_carpeta_ni_url(self):
+        """Renombrado o no, el vínculo a un MdC de la salida queda solo con el nombre: sin la ruta de SharePoint
+        ni la carpeta de Descargas de quien lo armó (Excel la mostraba dentro de la fórmula)."""
+        for target, mapa, esperado in (
+                (IND, {IND.lower(): 'Indep final.xlsx'}, 'Indep%20final.xlsx'),
+                (IND.replace('_', '%5F'), {IND.lower(): 'Indep final.xlsx'}, 'Indep%20final.xlsx'),
+                ('file:///C:\\Users\\x\\Downloads\\' + IND, {IND.lower(): IND}, IND),
+                ('https://indra365.sharepoint.com/Users/y/Downloads/MG25/' + IND + '?33614330', {IND.lower(): IND}, IND),
+                ('../../../Users/y/Downloads/OneDrive%20(1)/' + IND, {IND.lower(): 'Indep ñ.xlsx'}, 'Indep%20ñ.xlsx')):
             con_vinculo(self.src, target)
             b = io.BytesIO()
-            self.assertEqual(reapuntar_vinculos(self.src, b, {IND.lower(): 'Indep final.xlsx'}), 1, target)
+            self.assertEqual(reapuntar_vinculos(self.src, b, mapa), 1, target)
             self.assertEqual(destino(b), esperado)
             self.assertEqual(destino(self.src), target)                  # el de entrada no cambia
+
+    def test_ya_relativo_no_escribe(self):
+        con_vinculo(self.src, IND)
+        dst = os.path.join(self.tmp.name, 'x.xlsx')
+        self.assertEqual(reapuntar_vinculos(self.src, dst, {IND.lower(): IND}), 0)
+        self.assertFalse(os.path.exists(dst))
+
+    def test_vinculo_ajeno_conserva_su_ruta(self):
+        ajeno = 'https://indra365.sharepoint.com/sites/X/Requerimientos%20de%20Personal%20VF.xlsx'
+        con_vinculo(self.src, ajeno)
+        b = io.BytesIO()
+        self.assertEqual(reapuntar_vinculos(self.src, b, {IND.lower(): IND}), 0)
 
     def test_sin_vinculos_al_renombrado_no_escribe(self):
         con_vinculo(self.src, 'Otro libro.xlsx')
@@ -130,9 +147,9 @@ class DescargaConNombresTests(Base):
         self.assertEqual(os.path.basename(z), 'Entrega 07-12.zip')
         with zipfile.ZipFile(z) as zz:
             self.assertEqual(sorted(zz.namelist()), sorted(['Indep final.xlsx', BLQ, 'Anexo 7 · BBVA.xlsx']))
-            self.assertEqual(destino(io.BytesIO(zz.read(BLQ))), 'Indep final.xlsx')   # Bloques sigue leyendo al Indep
+            self.assertEqual(destino(io.BytesIO(zz.read(BLQ))), 'Indep%20final.xlsx')   # Bloques sigue leyendo al Indep
         self.assertEqual(destino(self.orig_blq), IND)                                  # el original no se tocó
-        self.assertTrue(any('vínculos al día' in a.lower() for a in d.job['avisos']))
+        self.assertTrue(any('vínculos entre los mdc' in a.lower() for a in d.job['avisos']))
 
     def test_uno_con_nombre(self):
         uno, _ = self.descargar(['mdc:IND'], {'mdc:IND': 'Indep v3.xlsx'})
@@ -157,7 +174,7 @@ class GuardarVersionConNombresTests(Base):
         self.assertIn("filename*=UTF-8''Mi%20versi%C3%B3n.zip", r.headers['content-disposition'])
         with zipfile.ZipFile(io.BytesIO(asyncio.run(leer()))) as zz:
             self.assertEqual(sorted(zz.namelist()), sorted(['Indep final.xlsx', BLQ, 'registro_cambios.csv']))
-            self.assertEqual(destino(io.BytesIO(zz.read(BLQ))), 'Indep final.xlsx')
+            self.assertEqual(destino(io.BytesIO(zz.read(BLQ))), 'Indep%20final.xlsx')
         self.assertEqual(destino(v['files']['BLQ']), IND)                               # la versión guardada, igual
 
 
