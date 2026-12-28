@@ -9,6 +9,8 @@ import threading
 import uuid
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from . import metricas
+from .hilos import en_hilo
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
@@ -151,6 +153,7 @@ def archivo(archivo: str):
 
 
 @router.post('/abrir')
+@en_hilo
 async def abrir(req: Request):
     s = _srv()
     b = await s._body(req)
@@ -269,7 +272,7 @@ def _version(w, nota, recalcular):
     if s.AUTO.timer:                                      # que no se duplique con el automático
         s.AUTO.timer.cancel()
         s.AUTO.cuando = None
-    threading.Thread(target=_recalcular, args=(w, nota), daemon=True).start()
+    threading.Thread(target=metricas.tarea('Libro único: recalcular', _recalcular), args=(w, nota), daemon=True).start()
 
 
 def _recalcular(w, nota):

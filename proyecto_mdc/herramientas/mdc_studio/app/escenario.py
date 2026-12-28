@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 
+from . import metricas
 from . import xlsx_io
 from .model import is_formula
 from .sim import Simulador
@@ -235,7 +236,7 @@ class Escenarios:
                         'resultado': None, 'motor': motor, 't0': time.time(),
                         'items': {c: {'estado': 'espera', 'esperado': tiempos.get(f'{motor}:{c}', 150 if motor == 'LibreOffice' else 240)}
                                   for c in cambios}}
-        threading.Thread(target=self._correr, args=(ws, esc, cambios, motor), daemon=True).start()
+        threading.Thread(target=metricas.tarea('Crear escenario nuevo', self._correr), args=(ws, esc, cambios, motor), daemon=True).start()
 
     def _correr(self, ws, esc, cambios, motor):
         from concurrent.futures import ThreadPoolExecutor

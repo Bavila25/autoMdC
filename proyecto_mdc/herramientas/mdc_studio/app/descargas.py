@@ -18,6 +18,7 @@ import threading
 import time
 import zipfile
 
+from . import metricas
 from .model import copiar_liviano
 from .nombres_salida import planificar, reapuntar_vinculos, nombre_seguro
 
@@ -58,7 +59,7 @@ class Descargas:
             self.w = w
             self.job = {'running': True, 'fase': 'preparando', 'msg': 'Preparando…', 'error': None, 'archivo': None,
                         'avisos': [], 'lote': datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}
-        threading.Thread(target=self._correr, args=(w, pedidos, anexo_nombre, al_recalcular, nombres or {}, zip_nombre), daemon=True).start()
+        threading.Thread(target=metricas.tarea('Descargar: armar los archivos', self._correr), args=(w, pedidos, anexo_nombre, al_recalcular, nombres or {}, zip_nombre), daemon=True).start()
 
     # ------------------------------------------------------------------ armado
     def _correr(self, w, pedidos, anexo_nombre, al_recalcular, nombres=None, zip_nombre=None):

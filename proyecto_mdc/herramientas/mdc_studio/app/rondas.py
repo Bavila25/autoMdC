@@ -20,6 +20,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
+from . import metricas
 from . import archivos as AR, cachepk, comparativa as K
 from .model import Workspace, copiar_liviano, md5, now_iso
 
@@ -229,7 +230,7 @@ class Rondas:
             if self.tarea['corriendo']:
                 raise ValueError('Ya hay una comparación en curso.')
             self.tarea = {'corriendo': True, 'pct': 1, 'msg': 'Preparando…', 'error': None, 'a': ida, 'b': idb}
-        h = threading.Thread(target=self._correr, args=(a, b), daemon=True)
+        h = threading.Thread(target=metricas.tarea('Comparativa de rondas', self._correr), args=(a, b), daemon=True)
         h.start()
         if esperar:
             h.join()

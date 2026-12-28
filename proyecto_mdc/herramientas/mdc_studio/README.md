@@ -529,5 +529,15 @@ La app atiende a todos en un solo proceso de Python. Para que el trabajo pesado 
 - **Recolector de basura**: menos pasadas y los grafos congelados tras la precarga; con los grafos en memoria, abrir
   una hoja nueva tardaba hasta 0,8 s más (Dimensionamiento: 0,78 → 0,03 s).
 - Si el equipo no permite procesos aparte, todo corre como antes, en el mismo proceso.
+- **Ningún pedido detiene el servidor** (`app/hilos.py`): los endpoints `async` que editan, guardan o leen libros
+  corren en un hilo aparte. Antes, mientras alguien guardaba una versión, nadie podía ni desplazar la hoja (esperaba
+  ~3,6 s); ahora la espera es la normal (~45 ms).
 
-Pruebas: `tests/test_procesos.py`.
+**⏱ Tiempos de uso** (botón junto a «Registro», solo para quien tiene la app abierta en su PC; `app/metricas.py`,
+`static/metricas.js`): cuánto tarda cada acción cuando el equipo trabaja (editar, abrir hoja, guardar, recalcular,
+descargar…), con mediana, 90 %, máximo y tiempo total, y las más lentas con quién y cuándo. Primero va donde más
+tiempo se espera en total. Las tareas en segundo plano (recálculo, descargas, libro único, Comparar…) se miden de
+punta a punta. Solo se guardan tiempos, nunca contenidos de celdas ni nombres de hojas: una línea por acción en
+`<carpeta de trabajo>/metricas/AAAA-MM-DD.jsonl`, 60 días. Las consultas de estado periódicas no se anotan.
+
+Pruebas: `tests/test_procesos.py`, `tests/test_hilos.py`, `tests/test_metricas.py`.

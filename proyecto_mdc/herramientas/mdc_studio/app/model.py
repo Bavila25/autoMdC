@@ -25,6 +25,7 @@ from collections import OrderedDict
 from openpyxl.formula.tokenizer import Tokenizer
 from openpyxl.utils import column_index_from_string as ci, get_column_letter as gl
 
+from . import metricas
 from . import cachepk, procesos, xlsx_io
 from .vinculos import mismo_vinculo, preparar as preparar_vinculos
 from .xlsx_io import is_formula, split_addr
@@ -363,7 +364,7 @@ class Workspace:
 
     # ------------------------------------------------------------------ indexado
     def start_index(self):
-        t = threading.Thread(target=self._index, daemon=True)
+        t = threading.Thread(target=metricas.tarea('Leer los MdC (indexar)', self._index), daemon=True)
         t.start()
 
     def _cache_path(self, h, kind):
@@ -1313,7 +1314,7 @@ class Workspace:
         if not self.puede_recalcular():
             raise ValueError('No se encontró LibreOffice ni Excel con pywin32. Instale LibreOffice, o «pip install pywin32» '
                              'si tiene Excel, o abra los archivos de la versión en Excel (se recalculan al abrir).')
-        threading.Thread(target=self._recalc, args=(v,), daemon=True).start()
+        threading.Thread(target=metricas.tarea('Recalcular', self._recalc), args=(v,), daemon=True).start()
 
     def _firma(self):
         """Por MdC, las entradas del registro que lo afectan: si cambia, ese MdC necesita recalcularse.

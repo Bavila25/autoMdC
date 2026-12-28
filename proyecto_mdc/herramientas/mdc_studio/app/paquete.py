@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 
+from . import metricas
 from . import archivos as AR
 from .anexo_vivo import ALIAS, COLS, GA, AnexoVivo
 from .escenario import RL, Escenarios
@@ -619,7 +620,7 @@ class Paquetes:
                                   for i, t in PASOS if any(p['id'] == i for p in prev['pasos'])]}
         if al_empezar:
             al_empezar(ws)
-        threading.Thread(target=self._correr, args=(ws, r, rid, al_terminar), daemon=True).start()
+        threading.Thread(target=metricas.tarea('Cambios automáticos: ejecutar', self._correr), args=(ws, r, rid, al_terminar), daemon=True).start()
         return self.estado(ws)
 
     def cancelar(self, ws):
@@ -1024,6 +1025,7 @@ class Paquetes:
 
 # ====================================================================== API (se monta en server.py)
 from fastapi import APIRouter, HTTPException, Request  # noqa: E402
+from .hilos import en_hilo
 from fastapi.responses import FileResponse  # noqa: E402
 
 PAQ = Paquetes()
@@ -1057,6 +1059,7 @@ def paquete_catalogo():
 
 
 @router.post('/previsualizar')
+@en_hilo
 async def paquete_previsualizar(req: Request):
     w = _srv().need_ready()
     try:
@@ -1066,6 +1069,7 @@ async def paquete_previsualizar(req: Request):
 
 
 @router.post('/ejecutar')
+@en_hilo
 async def paquete_ejecutar(req: Request):
     S = _srv()
     w = S.need_ready()
@@ -1093,6 +1097,7 @@ def paquete_cancelar():
 
 
 @router.post('/deshacer')
+@en_hilo
 async def paquete_deshacer(req: Request):
     S = _srv()
     w = S.need_ready()

@@ -1,6 +1,7 @@
 import os
 import shutil
 import threading
+import time as _time
 import webbrowser
 from urllib.parse import quote
 
@@ -9,6 +10,8 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 
 from . import archivos
+from . import metricas
+from .hilos import en_hilo as _en_hilo
 from .acceso import COOKIE, DURACION, USUARIO, Acceso, anfitrion, es_local
 from .libro import Libro
 from .proyecto import Proyecto
@@ -170,7 +173,7 @@ def abrir_workspace(pid):
             procesos.descongelar()                         # lo del proyecto anterior vuelve a poder liberarse
         w = Workspace(str(carpeta))
         WS, SIM, LIB, VIS, DEP = w, Simulador(w), Libro(w), Visor(w), w.grafo()
-        threading.Thread(target=_precargar_grafos, args=(w,), daemon=True).start()
+        threading.Thread(target=metricas.tarea('Abrir proyecto: precargar grafos', _precargar_grafos), args=(w,), daemon=True).start()
         CATALOGO.seleccionar(pid)
         w.start_index()
         return w
@@ -202,6 +205,24 @@ def index():
         return f'{m.group(1)}/static/{m.group(2)}?v={v}"'
     html = re.sub(r'((?:src|href)=")/static/([\w.-]+\.(?:js|css))"', marca, html)
     return Response(html, media_type='text/html; charset=utf-8', headers={'Cache-Control': 'no-cache'})
+
+
+# ------------------------------------------------------------------ tiempos de uso (app/metricas.py)
+@app.middleware('http')
+async def _medir(request, call_next):
+    """Cuánto tarda cada pedido. Va antes que _acceso en el archivo, así corre por dentro y ya sabe quién pide."""
+    metodo, path = request.method, request.url.path
+    if metricas.ruido(metodo, path):
+        return await call_next(request)
+    t0, ok = _time.perf_counter(), False
+    try:
+        r = await call_next(request)
+        ok = r.status_code < 500                          # 4xx (p. ej. «espere, hay un recálculo») no es lentitud
+        return r
+    finally:
+        ruta = getattr(request.scope.get('route'), 'path', None)   # la plantilla, sin ids ni parámetros
+        if ruta and not metricas.ruido(metodo, ruta):     # una ruta que no existe no se anota (texto libre)
+            metricas.anotar(metricas.accion_de_pedido(metodo, ruta), _time.perf_counter() - t0, USUARIO.get(), ok)
 
 
 # ------------------------------------------------------------------ acceso en red (modo equipo)
@@ -265,6 +286,7 @@ def login_pagina():
 
 
 @app.post('/api/login')
+@_en_hilo
 async def login(req: Request):
     b = await _body(req)
     ip = req.client.host if req.client else ''
@@ -286,6 +308,13 @@ def logout():
     return r
 
 
+@app.get('/api/metricas')
+def metricas_resumen(req: Request, dias: int = 7):
+    """Tiempos de uso de los últimos días (solo el anfitrión: muestra quién hizo qué y cuánto tardó)."""
+    _anfitrion_o_403(req)
+    return metricas.resumen(max(1, min(dias, metricas.DIAS_GUARDADOS)))
+
+
 @app.get('/api/usuarios')
 def usuarios(req: Request):
     local = es_local(req.client.host if req.client else '')
@@ -294,6 +323,7 @@ def usuarios(req: Request):
 
 
 @app.post('/api/usuarios')
+@_en_hilo
 async def usuarios_guardar(req: Request):
     _anfitrion_o_403(req)
     b = await _body(req)
@@ -410,6 +440,7 @@ def _desc():
 
 
 @app.post('/api/descargar/preparar')
+@_en_hilo
 async def descargar_preparar(req: Request):
     """Arma en segundo plano los archivos elegidos (ids: mdc:IND…, anexo), recalculados con Excel."""
     b = await _body(req)
@@ -449,6 +480,7 @@ def _sin_trabajos(w):
 
 
 @app.post('/api/dependencias')
+@_en_hilo
 async def dependencias(req: Request):
     """Qué celdas dependen (por fórmulas) de las celdas dadas en un MdC."""
     b = await _body(req)
@@ -483,6 +515,7 @@ def anexo_vivo_estado():
 
 
 @app.post('/api/anexo-vivo/actualizar')
+@_en_hilo
 async def anexo_vivo_actualizar(req: Request):
     b = await _body(req)
     w = need_ready()
@@ -494,6 +527,7 @@ async def anexo_vivo_actualizar(req: Request):
 
 
 @app.post('/api/anexo-vivo/liberar')
+@_en_hilo
 async def anexo_vivo_liberar(req: Request):
     b = await _body(req)
     try:
@@ -503,6 +537,7 @@ async def anexo_vivo_liberar(req: Request):
 
 
 @app.post('/api/anexo-vivo/auto')
+@_en_hilo
 async def anexo_vivo_auto(req: Request):
     w = ws()
     b = await _body(req)
@@ -524,6 +559,7 @@ def recalcular_cancelar():
 
 
 @app.post('/api/registro/rehacer')
+@_en_hilo
 async def rehacer(req: Request):
     """Ctrl+Y: vuelve a aplicar una entrada deshecha (la misma, con su id)."""
     w = need_ready()
@@ -537,6 +573,7 @@ async def rehacer(req: Request):
 
 
 @app.post('/api/auto-recalc')
+@_en_hilo
 async def auto_recalc_cambiar(req: Request):
     w = ws()
     b = await _body(req)
@@ -573,6 +610,7 @@ def archivos_subir(files: list[UploadFile] = File(...), comparar: str = Form('')
 
 
 @app.post('/api/archivos/previa')
+@_en_hilo
 async def archivos_previa(req: Request):
     """Body: {nombres: [...]}. Qué reemplazaría cada archivo si se sube al libro (no escribe nada)."""
     body = await req.json()
@@ -583,6 +621,7 @@ async def archivos_previa(req: Request):
 
 
 @app.post('/api/archivos/retirar')
+@_en_hilo
 async def archivos_retirar(req: Request):
     w = ws()
     _sin_trabajos(w)
@@ -600,6 +639,7 @@ async def archivos_retirar(req: Request):
 
 
 @app.post('/api/archivos/eliminar')
+@_en_hilo
 async def archivos_eliminar(req: Request):
     """Borra un archivo para siempre. Body: {file, donde: ''|'comparar'|'retirado'} (retirado: file = '<lote>/<archivo>')."""
     w = ws()
@@ -635,6 +675,7 @@ def proyecto_info():
 
 
 @app.post('/api/proyecto')
+@_en_hilo
 async def proyecto_guardar(req: Request):
     b = await _body(req)
     try:
@@ -644,6 +685,7 @@ async def proyecto_guardar(req: Request):
 
 
 @app.post('/api/mdc/crear')
+@_en_hilo
 async def mdc_crear(req: Request):
     b = await _body(req)
     try:
@@ -763,6 +805,7 @@ def _copiar_de(actual, origen, destino):
 
 
 @app.post('/api/editar')
+@_en_hilo
 async def editar(req: Request):
     """Body: {sheet, label?, cambios:[{addr, texto, ambito:[codes]}]} o {sheet, cambios:[{addr, code, texto}]}"""
     w = need_ready()
@@ -869,6 +912,7 @@ def registro_csv():
 
 
 @app.post('/api/guardar')
+@_en_hilo
 async def guardar(req: Request):
     w = need_ready()
     body = await req.json() if (await req.body()) else {}
@@ -964,6 +1008,7 @@ def _adjunto(nombre):
 
 
 @app.post('/api/recalcular')
+@_en_hilo
 async def recalcular(req: Request):
     w = need_ready()
     body = await req.json() if (await req.body()) else {}
@@ -986,6 +1031,7 @@ def sim_contexto():
 
 
 @app.post('/api/sim/aplicar-margen')
+@_en_hilo
 async def sim_aplicar_margen(req: Request):
     need_ready()
     b = await req.json()
@@ -1002,6 +1048,7 @@ def sim_palancas():
 
 
 @app.post('/api/sim/escenario/simular')
+@_en_hilo
 async def sim_escenario_simular(req: Request):
     w = need_ready()
     try:
@@ -1017,6 +1064,7 @@ def sim_escenario_estado():
 
 
 @app.post('/api/sim/escenario/aplicar')
+@_en_hilo
 async def sim_escenario_aplicar(req: Request):
     w = need_ready()
     try:
@@ -1066,22 +1114,26 @@ def libro_resultado(nombre: str):
 
 
 @app.post('/api/libro/revisar')
+@_en_hilo
 async def libro_revisar(req: Request):
     return _lanzar(lib().revisar, (await _body(req)).get('fuente'))
 
 
 @app.post('/api/libro/base')
+@_en_hilo
 async def libro_base(req: Request):
     b = await _body(req)
     return _lanzar(lib().fijar_base, b.get('ruta'), b.get('origen'))
 
 
 @app.post('/api/libro/propagar/revisar')
+@_en_hilo
 async def libro_propagar_revisar(req: Request):
     return _lanzar(lib().detectar, await _body(req))
 
 
 @app.post('/api/libro/propagar/registrar')
+@_en_hilo
 async def libro_propagar_registrar(req: Request):
     b = await _body(req)
     need_ready()
@@ -1094,11 +1146,13 @@ async def libro_propagar_registrar(req: Request):
 
 
 @app.post('/api/libro/anexo')
+@_en_hilo
 async def libro_anexo(req: Request):
     return _lanzar(lib().generar_anexo, await _body(req))
 
 
 @app.post('/api/libro/actualizar-todo')
+@_en_hilo
 async def libro_actualizar_todo(req: Request):
     need_ready()
     return _lanzar(lib().actualizar_todo, await _body(req))
@@ -1124,6 +1178,7 @@ def formato(sheet: str, code: str):
 
 
 @app.post('/api/notas')
+@_en_hilo
 async def notas_anotar(req: Request):
     """Body: {claves:[códigos o 'archivo:<nombre>'], sheet, celdas:[...], color?: '#rrggbb'|'' , nota?: texto|''}"""
     b = await _body(req)
@@ -1202,6 +1257,7 @@ def visor_bloque(id: str, sheet: str, r0: int, r1: int, c0: int, c1: int):
 
 
 @app.post('/api/visor/editar')
+@_en_hilo
 async def visor_editar(req: Request):
     b = await _body(req)
     cambios = b.get('cambios') or [{'addr': b.get('addr', ''), 'texto': b.get('texto')}]
@@ -1209,11 +1265,13 @@ async def visor_editar(req: Request):
 
 
 @app.post('/api/visor/descartar')
+@_en_hilo
 async def visor_descartar(req: Request):
     return _vis(vis().descartar, (await _body(req)).get('id'))
 
 
 @app.post('/api/visor/guardar')
+@_en_hilo
 async def visor_guardar(req: Request):
     b = await _body(req)
     _sin_trabajos(ws())
@@ -1221,6 +1279,7 @@ async def visor_guardar(req: Request):
 
 
 @app.post('/api/abrir-excel')
+@_en_hilo
 async def abrir_excel(req: Request):
     """Abre un archivo del proyecto en el Excel del equipo donde corre la app."""
     b = await _body(req)
@@ -1246,6 +1305,7 @@ def comparar_fuentes():
 
 
 @app.post('/api/comparar/mdc')
+@_en_hilo
 async def comparar_mdc(req: Request):
     b = await _body(req)
     w, L = ws(), lib()
@@ -1266,6 +1326,7 @@ async def comparar_mdc(req: Request):
 
 
 @app.post('/api/comparar/dimensionado')
+@_en_hilo
 async def comparar_dimensionado(req: Request):
     b = await _body(req)
     w = ws()
@@ -1295,6 +1356,7 @@ def run(workspace, host='127.0.0.1', port=8765, open_browser=True, red=False):
     ACC = Acceso(workspace)
     ACC.red = red
     CATALOGO = CatalogoProyectos(workspace)
+    metricas.configurar(workspace)                    # tiempos de uso: <workspace>/metricas/
     abrir_workspace(CATALOGO.activo())
     if open_browser:
         threading.Timer(1.5, lambda: webbrowser.open(f'http://127.0.0.1:{port}/')).start()

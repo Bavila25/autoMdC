@@ -29,6 +29,7 @@ from xml.sax.saxutils import escape, unescape
 
 from lxml import etree
 
+from . import metricas
 from . import vinculos as V
 from .xlsx_io import ERRORS, ruta_larga
 
@@ -1251,7 +1252,7 @@ class Tarea:
             self._cancelar = False
             self.e = {'running': True, 'que': que, 'pct': 0, 'msg': 'Preparando…', 'error': None, 'resultado': None,
                       'cancelado': False, 'id': uuid.uuid4().hex[:8]}
-        threading.Thread(target=self._correr, args=(fn,), daemon=True).start()
+        threading.Thread(target=metricas.tarea(f'Libro único: {que}', self._correr), args=(fn,), daemon=True).start()
         return self.estado()
 
     def _correr(self, fn):

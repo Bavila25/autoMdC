@@ -16,6 +16,7 @@ import sys
 import threading
 import traceback
 
+from . import metricas
 from .model import canon, is_formula, now_iso
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,6 +66,11 @@ def impacto_vinculo(hoja, celda):
         return 'sí', 'IPC: el aumento salarial anual pasa a C229:E229 y de ahí a todos los costos'
     return 'revisar', 'sin verificar: seguir la cadena en el MdC'
 
+
+# nombre de cada tarea del Libro en los tiempos de uso (app/metricas.py)
+TAREAS_LIBRO = {'comparar': 'Comparar A contra B (leer y buscar diferencias)', 'revision': 'Libro: revisar',
+                'linea_base': 'Libro: fijar línea base', 'propagacion': 'Libro: detectar propagación',
+                'anexo': 'Libro: generar el Anexo 7', 'flujo': 'Libro: actualizar todo'}
 
 class Libro:
     def __init__(self, ws):
@@ -140,7 +146,7 @@ class Libro:
                 raise RuntimeError('Hay un indexado o recálculo en curso; espere a que termine.')
             self.job = {'tipo': tipo, 'running': True, 'msg': 'Iniciando…', 'log': [], 'error': None,
                         'inicio': now_iso(), 'fin': None}
-        threading.Thread(target=self._run, args=(fn, args), daemon=True).start()
+        threading.Thread(target=metricas.tarea(TAREAS_LIBRO.get(tipo, f'Libro: {tipo}'), self._run), args=(fn, args), daemon=True).start()
 
     def _log(self, m):
         m = str(m).strip()
