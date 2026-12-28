@@ -65,6 +65,7 @@ NOMBRES = {
     'GET /api/proyecto': 'Datos del proyecto',
     'POST /api/proyecto': 'Guardar datos del proyecto',
     'GET /api/comparar/fuentes': 'Abrir «Comparar»',
+    'GET /api/control': 'Control de salida', 'POST /api/control/corregir': 'Control de salida: corregir', 'GET /api/control/reporte': 'Control de salida: reporte',
     'GET /api/descargas': 'Ver descargas',
     'GET /api/visor/libros': 'Panel derecho: lista de libros',
     'POST /api/traer/hojas': 'Traer fórmulas: abrir libro',

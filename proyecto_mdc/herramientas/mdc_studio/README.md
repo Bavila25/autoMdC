@@ -192,6 +192,20 @@ Pestaña **Simulador**: probar «qué pasa si…» sin tocar el proyecto.
   - Cada uno es el mismo libro que se subió, con el mismo nombre y formato (hojas, estilos, gráficos, vínculos, macros): solo cambian las celdas editadas. Excel recalcula al abrirlo.
   - Uno solo se descarga tal cual; varios, juntos en un `.zip`. Muestra cuántas celdas tiene editadas cada uno; por defecto marca todos (la salida es el juego completo: los que no cambiaron salen iguales a su entrada).
   - Se puede cambiar el **nombre de cada archivo** y el **del .zip**.
+- **Control de salida** (arriba del cuadro «Descargar»; `app/control.py`, ruta `GET /api/control`). Solo lee, y separa lo que dejó la app de lo que ya venía en la entrada:
+  - ⛔ **Bloqueo**: MdC con ediciones y sin recalcular; un error de Excel (`#REF!`, `#VALUE!`…) que el original no tenía; un total que cuadraba en el original y ya no cuadra. Los totales son `PRICING!H27 = Σ H16:H25` y cada LS = la suma de sus 5 años en INCOMES DETAIL (se verificó que en los 6 MdC reales cuadran al céntimo).
+  - ▲ **Advertencia**: una fórmula del original que pasó a valor fijo o quedó vacía; una fórmula editada que lee un archivo roto o de otra versión; el Anexo distinto de su MdC (o un bloque que no se pudo leer).
+  - ℹ **Información** (plegada): errores y vínculos que ya venían en la entrada, celdas manuales del Anexo, proyecto sin Anexo. No es un problema de salida.
+  - Estado: «✓ Salida validada», «▲ N advertencias por revisar» o «⛔ No validada». Cada celda señalada es un enlace a la grilla.
+  - Al abrir el cuadro se ve el estado de ahora. Al descargar, el control se repite con los valores ya recalculados y queda en `controles_salida.json` del proyecto (últimos 30). Si no salió validado, el archivo igual baja, pero el cuadro queda abierto con lo que hay que revisar.
+  - **Reporte** (libro aparte `Control_de_salida_<fecha>.xlsx`, hojas Resumen, Hallazgos y Celdas): cuando el control no sale validado, va **dentro del .zip** si se descargan varios, o **baja aparte** si es uno solo. Los MdC no ganan ninguna hoja: quedan con la estructura de la entrada. «⬇ Reporte» lo baja en cualquier momento.
+  - **Lo causó**: para un error nuevo se sigue la cadena de errores hasta el primero y se buscan las ediciones en lo que ese primero lee; para un total que no cuadra, una edición que cambió una **fórmula** en lo que suma (cambiar datos no descuadra una suma).
+  - **Corregir desde el aviso** (cada botón pregunta antes y queda en el Registro, que se puede deshacer):
+    - fórmula pasada a valor o borrada: **Reponer fórmulas** (como en el original) o **Es a propósito** (no se cambia nada; deja de avisar mientras la celda siga igual; «Volver a avisar» quita la marca; se guarda en `control_aceptados.json`);
+    - vínculo nuevo a otra versión: **Apuntar al proyecto** (lo mismo que hace «Traer fórmulas»: lee el MdC de este proyecto). Un vínculo roto no se puede adivinar y se dice;
+    - error nuevo o total que no cuadra: **Deshacer esa edición** (vuelve a como venía en el original la celda que lo causó). Después hay que recalcular o descargar para confirmarlo;
+    - Anexo distinto de su MdC: **Actualizar Anexo** (con copia de seguridad).
+    - Lo que ya venía en la entrada no se corrige desde aquí: no es un problema de la salida.
 - **Nombres de salida** (Guardar versión y Descargar): se recuerdan por archivo en este navegador (↺ vuelve a los del proyecto). Se quitan los caracteres que Windows no acepta y se conserva la extensión. Si se cambia el nombre de un MdC, los **vínculos** de los otros archivos de la misma salida que lo leen (los escenarios al Indep, el Integral a Can+Inf) **apuntan al nombre nuevo**; los originales del proyecto no cambian.
 - **Recalcular** (requiere LibreOffice) recalcula la última versión guardada y actualiza los valores de la app. Así se ve el efecto en precios sin salir de la app (≈2 min por MdC, 3 en paralelo, corre en segundo plano). Se verificó que LibreOffice reproduce exactamente los precios de Excel en estos MdC.
 

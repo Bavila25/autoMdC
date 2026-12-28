@@ -146,7 +146,9 @@ class DescargaConNombresTests(Base):
                               {'mdc:IND': 'Indep final', 'anexo': 'Anexo 7 · BBVA'}, 'Entrega 07-12')
         self.assertEqual(os.path.basename(z), 'Entrega 07-12.zip')
         with zipfile.ZipFile(z) as zz:
-            self.assertEqual(sorted(zz.namelist()), sorted(['Indep final.xlsx', BLQ, 'Anexo 7 · BBVA.xlsx']))
+            informe = [n for n in zz.namelist() if n.startswith('Control_de_salida_')]   # el control, en un libro aparte
+            self.assertEqual(len(informe), d.job['control']['estado'] != 'validado')
+            self.assertEqual(sorted(set(zz.namelist()) - set(informe)), sorted(['Indep final.xlsx', BLQ, 'Anexo 7 · BBVA.xlsx']))
             self.assertEqual(destino(io.BytesIO(zz.read(BLQ))), 'Indep%20final.xlsx')   # Bloques sigue leyendo al Indep
         self.assertEqual(destino(self.orig_blq), IND)                                  # el original no se tocó
         self.assertTrue(any('vínculos entre los mdc' in a.lower() for a in d.job['avisos']))

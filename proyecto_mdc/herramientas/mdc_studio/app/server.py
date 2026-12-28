@@ -137,8 +137,16 @@ def _precargar_grafos(w):
         w.clasificar_inertes()                             # ediciones ya registradas que no piden recálculo
     except Exception:                                      # noqa: BLE001
         pass
+    try:                                                   # lo que ya traen los originales, para el control de salida
+        from .control import Control
+        c = Control(w)
+        for code in list(w.codes):
+            if w is WS:
+                c._original(code)
+    except Exception:                                      # noqa: BLE001
+        pass
     if w is WS:
-        procesos.congelar()                                # los grafos viven toda la sesión: el gc deja de recorrerlos
+        procesos.congelar()                               # los grafos viven toda la sesión: el gc deja de recorrerlos
 
 
 ANEXO_SEGUIR = set()      # MdC con fórmulas editadas con «Editar en: Anexo»: su bloque pasa al Anexo al recalcular
@@ -460,14 +468,57 @@ async def descargar_preparar(req: Request):
     return _desc().estado()
 
 
+@app.get('/api/control')
+def control_salida(mdcs: str = '', anexo: int = 1):
+    """Control de salida (solo lee): errores nuevos, fórmulas que pasaron a valor, vínculos, totales y Anexo."""
+    w = need_ready()
+    from . import control as CTL
+    return CTL.controlar(w, [c for c in mdcs.split(',') if c] or None, bool(anexo))
+
+
+@app.post('/api/control/corregir')
+@_en_hilo
+async def control_corregir(req: Request):
+    """Una corrección pedida desde el control de salida (queda en el Registro): reponer fórmulas, marcar «a propósito»,
+    apuntar vínculos al proyecto, deshacer las ediciones que causaron un error o descuadre, actualizar el Anexo."""
+    b = await _body(req)
+    w = need_ready()
+    from . import control as CTL
+    if b.get('accion') == 'anexo':
+        _sin_trabajos(w)
+    try:
+        return CTL.corregir(w, b.get('accion'), b.get('code'), b.get('tipo'))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get('/api/control/reporte')
+def control_reporte(mdcs: str = '', anexo: int = 1):
+    """El control de ahora en un libro aparte (Resumen, Hallazgos, Celdas). Quedan los 10 últimos en salida/_controles."""
+    w = need_ready()
+    from . import control as CTL
+    r = CTL.controlar(w, [c for c in mdcs.split(',') if c] or None, bool(anexo), completo=True)
+    d = os.path.join(w.out_dir, '_controles')
+    os.makedirs(d, exist_ok=True)
+    for viejo in sorted(os.listdir(d))[:-9]:
+        try:
+            os.remove(os.path.join(d, viejo))
+        except OSError:
+            pass
+    nombre = 'Control_de_salida_' + r['fecha'].replace('-', '').replace(':', '').replace('T', '_') + '.xlsx'
+    p = CTL.reporte_xlsx(r, os.path.join(d, nombre))
+    return FileResponse(p, filename=nombre,
+                        media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
 @app.get('/api/descargar/estado')
 def descargar_estado():
     return _desc().estado()
 
 
 @app.get('/api/descargar/archivo')
-def descargar_archivo(lote: str):
-    p = _desc().ruta(lote)
+def descargar_archivo(lote: str, reporte: int = 0):
+    p = _desc().ruta(lote, 'reporte' if reporte else 'ruta')
     if not p:
         raise HTTPException(404, 'La descarga no está lista o ya no está disponible.')
     return FileResponse(p, filename=os.path.basename(p),

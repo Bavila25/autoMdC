@@ -166,9 +166,13 @@ class EditarEnAnexoTests(unittest.TestCase):
                 self.assertEqual(sorted(a.namelist()), sorted(b.namelist()))   # mismo paquete
             v = valores(uno)
             self.assertEqual((v['H9'], v['H10']), (2000.0, '=PRICING!B10'))
-            varios, _ = self.descargar(['mdc:IND', 'anexo'])
+            self.assertEqual(d.job['control']['estado'], 'bloqueado')            # sin recalcular: no validada
+            self.assertTrue(os.path.isfile(d.ruta(d.job['lote'], 'reporte')))   # uno solo: el reporte baja aparte
+            varios, d = self.descargar(['mdc:IND', 'anexo'])
             with zipfile.ZipFile(varios) as z:
-                self.assertEqual(sorted(z.namelist()), ['Anexo_7_Plantilla_Mg25.xlsx', 'MdC_Independiente_Mg25.xlsx'])
+                informe = [n for n in z.namelist() if n.startswith('Control_de_salida_')]     # varios: va en el .zip
+                self.assertEqual(len(informe), d.job['control']['estado'] != 'validado')
+                self.assertEqual(sorted(set(z.namelist()) - set(informe)), ['Anexo_7_Plantilla_Mg25.xlsx', 'MdC_Independiente_Mg25.xlsx'])
         from app.descargas import Descargas
         with self.assertRaises(ValueError):
             Descargas().iniciar(self.w, ['mdc:NOEXISTE'], None)

@@ -1216,6 +1216,7 @@ $('#btnDescargar').onclick = async () => {
   const nRec = items.filter(it => it.cambios && it.por_recalcular).length;
   const unico = items.filter(it => it.tipo === 'mdc').length === 6;
   box.innerHTML = `<h2>Descargar archivos <span class="sub">con las ediciones, listos para entregar</span></h2>
+    <div id="descCtl" class="ctl"></div>
     ${unico ? `<div class="desc-como"><label class="tog"><input type="radio" name="descComo" value="sep" checked> <b>Cada MdC por separado</b></label>
       <label class="tog"><input type="radio" name="descComo" value="uno"> <b>Los seis en un solo libro</b></label></div>
       <p class="hint" id="descUno" hidden>Un Excel con las pestañas de los seis escenarios y un índice. Tarda 1-2 min y no hay que recalcular antes: ${nRec ? 'Excel calcula las ediciones pendientes al abrirlo' : 'lleva los valores ya calculados'}. El Anexo no va en este libro.</p>` : ''}
@@ -1230,6 +1231,7 @@ $('#btnDescargar').onclick = async () => {
       <button class="mini" id="descOrig" title="Volver a los nombres del proyecto">↺ Nombres originales</button>
       <span style="flex:1"></span><button class="ghost" id="descCancelar">Cerrar</button><button class="primary" id="descOk">Descargar</button></div>`;
   $('#descModal').hidden = false;
+  ctlMostrar($('#descCtl'));                         // control de salida del estado de ahora (no frena el cuadro)
   const esUno = () => !!box.querySelector('input[name=descComo][value=uno]:checked');
   box.querySelectorAll('input[name=descComo]').forEach(x => x.onchange = () => {
     $('#descUno').hidden = !esUno(); $('#descSep').hidden = esUno();
@@ -1272,7 +1274,19 @@ async function seguirDescarga() {
         const url = URL.createObjectURL(await r.blob());
         const a = el('a', { href: url, download: e.archivo }); document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-        $('#descModal').hidden = true;
+        if (e.reporte_archivo) {                        // un solo archivo y el control no salió validado: su reporte, aparte
+          const rr = await fetch('/api/descargar/archivo?reporte=1&lote=' + encodeURIComponent(e.lote));
+          if (rr.ok) {
+            const u2 = URL.createObjectURL(await rr.blob());
+            const a2 = el('a', { href: u2, download: e.reporte_archivo }); document.body.appendChild(a2); a2.click(); a2.remove();
+            setTimeout(() => URL.revokeObjectURL(u2), 60000);
+          }
+        }
+        const ctl = $('#descCtl');
+        if (e.control && e.control.estado !== 'validado' && ctl && !$('#descModal').hidden) {
+          ctlMostrar(ctl, e.control, true);           // queda a la vista lo que hay que revisar
+          ctl.scrollIntoView({ block: 'nearest' });
+        } else $('#descModal').hidden = true;
         toast(`⬇ ${e.archivo}${(e.avisos || []).length ? ' · ' + e.avisos.join(' ') : ''}`);
         loadEstado();                                   // el recálculo también puso al día los valores de la app
         break;

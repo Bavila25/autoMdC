@@ -36,13 +36,15 @@ class Descargas:
             r = w.recalc_job.as_dict()
             e.update(pct=r['pct'], eta=r['eta'], items=r['items'])
         e.pop('ruta', None)
+        e.pop('reporte', None)
         return e
 
-    def ruta(self, lote):
+    def ruta(self, lote, cual='ruta'):
+        """cual: 'ruta' (el archivo o el .zip) o 'reporte' (el del control, cuando baja aparte)."""
         j = self.job
-        if j['running'] or j.get('lote') != lote or not j.get('ruta') or not os.path.exists(j['ruta']):
+        if j['running'] or j.get('lote') != lote or not j.get(cual) or not os.path.exists(j[cual]):
             return None
-        return j['ruta']
+        return j[cual]
 
     def iniciar(self, w, ids, anexo_nombre, al_recalcular=None, nombres=None, zip_nombre=None):
         """ids: 'mdc:<código>' y/o 'anexo'. al_recalcular(w, códigos): lo que hace la app tras recalcular (Anexo vivo).
@@ -58,7 +60,7 @@ class Descargas:
                 raise RuntimeError('Ya se está preparando una descarga; espere a que termine.')
             self.w = w
             self.job = {'running': True, 'fase': 'preparando', 'msg': 'Preparando…', 'error': None, 'archivo': None,
-                        'avisos': [], 'lote': datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}
+                        'avisos': [], 'lote': datetime.datetime.now().strftime('%Y%m%d_%H%M%S'), 'control': None}
         threading.Thread(target=metricas.tarea('Descargar: armar los archivos', self._correr), args=(w, pedidos, anexo_nombre, al_recalcular, nombres or {}, zip_nombre), daemon=True).start()
 
     # ------------------------------------------------------------------ armado
@@ -84,7 +86,21 @@ class Descargas:
                         raise RuntimeError(f'El recálculo falló: {w.recalc_job.error}')
                     if al_recalcular:
                         al_recalcular(w, pend)               # p. ej. bloques del Anexo que esperaban el recálculo
-            # 2. archivos
+            # 2. control de salida, ya con los valores recalculados (queda constancia en controles_salida.json)
+            j['fase'], j['msg'] = 'controlando', 'Control de salida…'
+            control = None
+            try:
+                from .control import controlar, publico
+                control = controlar(w, codes, con_anexo='anexo' in pedidos, guardar=True, motivo='Descargar', completo=True)
+                j['control'] = publico(control)
+                cu = j['control']['cuenta']
+                if cu['bloqueo']:
+                    j['avisos'].append(f'Control de salida: {cu["bloqueo"]} bloqueo(s), la entrega no está validada.')
+                elif cu['advertencia']:
+                    j['avisos'].append(f'Control de salida: {cu["advertencia"]} advertencia(s) por revisar.')
+            except Exception as e:  # noqa: BLE001 (el control no impide descargar; se avisa)
+                j['avisos'].append(f'No se pudo correr el control de salida: {e}')
+            # 3. archivos
             raiz = os.path.join(w.out_dir, '_descargas')
             d = os.path.join(raiz, j['lote'])
             os.makedirs(d, exist_ok=True)
@@ -128,7 +144,7 @@ class Descargas:
                         xl.Quit()
                     except Exception:  # noqa: BLE001
                         pass
-            # 3. nombres elegidos y vínculos entre los MdC relativos (misma carpeta); uno tal cual, varios en un zip
+            # 4. nombres elegidos y vínculos entre los MdC relativos (misma carpeta); uno tal cual, varios en un zip
             finales, mapa = planificar([(i, os.path.basename(p)) for i, p in hechos], nombres)
             for c in getattr(w, 'codes', ()):                # los MdC del proyecto que no van en esta descarga
                 f = w.by_code(c)['file']                     # también: se dejarán junto a los descargados
@@ -144,7 +160,18 @@ class Descargas:
                 if n_arch:
                     j['avisos'].append(f'Vínculos entre los MdC sin rutas de SharePoint ni de otra carpeta (buscan '
                                        f'el archivo junto a ellos) en {n_arch} archivo{"s" if n_arch > 1 else ""}.')
-            if len(hechos) == 1:
+            # 5. si el control no salió validado: su reporte, en un libro APARTE (los MdC quedan como la entrada)
+            reporte = None
+            if control and control['estado'] != 'validado':
+                try:
+                    from .control import reporte_xlsx
+                    reporte = os.path.join(d, f'Control_de_salida_{j["lote"]}.xlsx')
+                    reporte_xlsx(control, reporte, {('anexo' if i == 'anexo' else i[4:]): finales[i] for i, _ in hechos})
+                    j['avisos'].append(f'Reporte del control: {os.path.basename(reporte)}' + (' (va en el .zip).' if len(hechos) > 1 else ' (baja aparte).'))
+                except Exception as e:  # noqa: BLE001
+                    reporte = None
+                    j['avisos'].append(f'No se pudo escribir el reporte del control: {e}')
+            if len(hechos) == 1:                              # uno solo: tal cual (el reporte baja aparte)
                 i, p = hechos[0]
                 ruta = os.path.join(d, finales[i])
                 if ruta != p:
@@ -154,11 +181,15 @@ class Descargas:
                 with zipfile.ZipFile(ruta, 'w', zipfile.ZIP_STORED) as zf:    # los xlsx ya vienen comprimidos
                     for i, p in hechos:
                         zf.write(p, finales[i])
-                for _, p in hechos:                           # ya están en el zip: no duplicar en disco
+                    if reporte:
+                        zf.write(reporte, os.path.basename(reporte))
+                for _, p in hechos + ([('', reporte)] if reporte else []):   # ya están en el zip: no duplicar en disco
                     try:
                         os.remove(p)
                     except OSError:
                         pass
+            if reporte and len(hechos) == 1:
+                j.update(reporte=reporte, reporte_archivo=os.path.basename(reporte))
             j.update(ruta=ruta, archivo=os.path.basename(ruta), fase='listo',
                      msg=f'Listo: {len(hechos)} archivo{"s" if len(hechos) > 1 else ""}')
         except Exception as e:  # noqa: BLE001 (se muestra en el diálogo)
