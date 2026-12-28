@@ -16,6 +16,7 @@ import time
 
 from . import metricas
 from . import xlsx_io
+from . import estructura as ESTR
 from .model import is_formula
 from .sim import Simulador
 from .vinculos import preparar as preparar_vinculos
@@ -23,7 +24,8 @@ from .vinculos import preparar as preparar_vinculos
 HERR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 if HERR not in sys.path:
     sys.path.insert(0, HERR)
-import revisar_libro as RL  # noqa: E402  (filas de cada LS en Dimensionamiento y filas corridas del Integral)
+import revisar_libro as RL  # noqa: E402  (filas de cada LS en Dimensionamiento)
+import estructura_integral as EI  # noqa: E402
 
 # hojas que lee el simulador (Simulador.contexto)
 HOJAS_SIM = ['DASHBOARD', 'CONFIGURATION', 'PRICING', 'INCOMES DETAIL', '02_Servicios', 'DATA INPUT',
@@ -53,6 +55,26 @@ PALANCAS = [
      'sheet': 'Costos Relacionados', 'cells': ['P171'], 'nota': "'Costos Relacionados'!P171"},
 ]
 FILAS_DIM = range(3, 80)
+FTE_COLS = [EI.ncol('F'), EI.ncol('H')] + list(range(EI.ncol('S'), EI.ncol('CC') + 1))   # FTE inicial, dotación y la curva
+
+
+def _columnas_fte(ws, code, r):
+    """Columnas de la fila r que mueve la palanca FTE en ese MdC. En el Integral, las del Indep llevadas a donde
+    calzan en su Dimensionamiento (estructura medida); None si alguna no se pudo demostrar."""
+    if code != 'T123':
+        return set(FTE_COLS)
+    est = ESTR.del_proyecto(ws)
+    if est is None:
+        return None
+    out = set()
+    for c in FTE_COLS:
+        k = est.k(r, c)
+        if k is None:
+            return None
+        out.add(c + k)
+    return out
+
+
 _REF_I = re.compile(r"(?<![A-Z$])\$?I\$?\d")           # una fórmula de sueldo que lee otra celda de la columna I
 
 
@@ -144,6 +166,7 @@ class Escenarios:
                     raise ValueError(f'{p["label"]}: el % está fuera de rango (−90 % a +500 %).')
                 ls = {int(x) for x in cfg.get('ls') or []}
                 cont = self._contenidos(ws, code, hoja)
+                cols_fte, sin_calce = {}, set()
                 for a, v in cont.items():
                     m = re.fullmatch(r'([A-Z]+)(\d+)', a)
                     col, r = m.group(1), int(m.group(2))
@@ -159,10 +182,17 @@ class Escenarios:
                         elif is_formula(v) and not _REF_I.search(v[1:]):
                             put(a, f'=({v[1:]})*{k!r}')
                     elif pid == 'fte' and _num(v):
-                        corrida = code == 'T123' and r in RL.T123_CORRIDAS     # curva 4 columnas más a la derecha
-                        c0, c1 = (_ncol('W'), _ncol('CG')) if corrida else (_ncol('S'), _ncol('CC'))
-                        if col in ('F', 'H') or c0 <= _ncol(col) <= c1:
+                        if r not in cols_fte:
+                            cols_fte[r] = _columnas_fte(ws, code, r)
+                        if cols_fte[r] is None:
+                            sin_calce.add(r)
+                        elif _ncol(col) in cols_fte[r]:
                             put(a, v * k)
+                if sin_calce:
+                    raise ValueError(f'FTE en el Integral: no se pudo comprobar en qué columnas está la curva del '
+                                     f'Dimensionamiento en {len(sin_calce)} fila(s) ({EI._rangos(sin_calce)}). No se '
+                                     f'aplica para no escribir en columnas equivocadas; vea «Estructura del Integral» '
+                                     f'en la vista Libro.')
             elif p['tipo'] == 'valores':
                 for a, v in zip(p['cells'], cfg.get('valores') or []):
                     if v not in (None, ''):

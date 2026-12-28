@@ -125,6 +125,7 @@ function revisionHtml(rev) {
   h += `<div class="kpis"><div class="kpi"><b>${rev.escenario.length}</b> filas de escenario donde 1 MdC se aparta de los otros 5</div>
     <div class="kpi"><b>${rev.atipicos.length}</b> celdas atípicas en el motor</div>
     <div class="kpi ${va.length ? 'bad' : ''}"><b>${va.length}</b> vínculos en uso a archivos rotos o de otra versión</div></div>`;
+  if (rev.estructura_t123) h += `<p class="hint"><b>Estructura del Integral:</b> ${esc(rev.estructura_t123)} Las celdas del Integral que no calzan con el Indep no se comparan.</p>`;
   if (va.length) {
     h += '<h3>Vínculos rotos o a otra versión</h3><div class="scroll"><table class="t"><tr><th>MdC</th><th style="text-align:left">Archivo destino</th><th>Clasificación</th><th>Celdas</th><th style="text-align:left">Ejemplos</th></tr>';
     for (const x of va) h += `<tr><td>${esc(AL(x[0]))}</td><td style="text-align:left">${esc(x[2])}</td><td>${badge(x[3], x[3].startsWith('ROTO') ? 'rojo' : 'ambar')}</td><td>${x[4]}</td><td style="text-align:left" class="mono">${esc(x[5])}</td></tr>`;
@@ -179,7 +180,9 @@ function propagacionHtml(e, prop) {
   let h = `<div class="card span12"><h2>3 · Propagar cambios de un MdC a los otros 5 <span class="sub">solo donde el destino estaba igual al origen; lo propio de cada escenario queda como conflicto</span></h2>`;
   h += `<div class="acc"><b>Origen</b> <select id="pOrigen" class="sel">${e.codigos.map(c => `<option value="${c}" ${c === O ? 'selected' : ''}>${AL(c)}${c === e.maestro ? ' · maestro' : ''}</option>`).join('')}</select>
     <span class="hint">${O === e.maestro ? 'El Independiente es el maestro.' : `Cambio hecho primero en ${AL(O)}: se lleva a ${dest} (incluido el Indep).`}
-    ${O === 'T123' ? ' Desde Integral se propagan sueldos y FTE (hasta la columna L) pero no las columnas corridas de Dimensionamiento.' : ''}</span></div>`;
+    ${O === 'T123' ? ' Desde Integral se propaga todo lo que calza con el Indep; las celdas del Dimensionamiento que no calzan quedan para hacer a mano.' : ''}</span></div>`;
+  const et = e.estructura_t123;
+  if (et) h += `<p class="hint ${et.alineada ? '' : 'warn'}"><b>Estructura del Integral</b> (medida con los datos, contra el Indep): ${esc(et.texto)}${et.alineada ? '' : ' En esas celdas no se propaga, no se aplica la palanca FTE ni se traen fórmulas.'}</p>`;
   h += `<div class="pasos"><div class="paso"><span class="n">a</span><div><b>Línea base de ${AL(O)}</b> (cómo estaba antes de editar)<br>
     ${b ? `<span class="hint">${esc(b.archivo)} · fijada ${fechaCorta(b.fecha)} · ${NF0.format(b.celdas)} celdas</span>` : '<span class="hint" style="color:var(--err)">Sin línea base.</span>'}
     <div class="acc"><select id="baseSel" class="sel">${cands.map(c => `<option value="${esc(c.ruta)}">${esc(c.titulo)}</option>`).join('')}</select>
@@ -192,7 +195,9 @@ function propagacionHtml(e, prop) {
   h += `<div class="paso"><span class="n">c</span><div><b>Registrar</b>: las celdas «se propaga» (y los conflictos que marque) pasan al Registro, reversibles. Luego <b>Actualizar todo</b> (arriba) recalcula los MdC y rehace el Anexo 7.</div></div></div>`;
   if (!prop) return h + '</div>';
   const po = prop.origen || 'IND';
-  const estados = ['se propaga', 'ya estaba igual', 'conflicto: valor propio del escenario', 'conflicto: falta vínculo en destino', 'fila corrida T123 (manual)'];
+  const FUERA = 'Integral: columna sin calce con el Indep (manual)';
+  const estados = ['se propaga', 'ya estaba igual', 'conflicto: valor propio del escenario', 'conflicto: falta vínculo en destino', FUERA];
+  for (const c of Object.values(prop.conteo || {})) if (c['fila corrida T123 (manual)']) c[FUERA] = (c[FUERA] || 0) + c['fila corrida T123 (manual)'];   // resultados de antes del 28-12
   h += `<h3>Resultado ${fechaCorta(prop.fecha)} · origen <b>${esc(AL(po))}</b> · ${NF0.format(prop.n_cambios)} celdas cambiaron <span class="sub">base ${esc(prop.base ? prop.base.archivo : '')}</span></h3>`;
   if (prop.n_cambios) {
     h += `<p class="hint">Por hoja: ${prop.por_hoja.map(([hh, n]) => `${esc(hh)} (${n})`).join(' · ')}</p>`;

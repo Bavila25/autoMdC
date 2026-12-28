@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from . import archivos
 from . import metricas
 from .hilos import en_hilo as _en_hilo
+from . import estructura as ESTR
 from .acceso import COOKIE, DURACION, USUARIO, Acceso, anfitrion, es_local
 from .libro import Libro
 from .proyecto import Proyecto
@@ -1103,7 +1104,8 @@ def libro_estado():
             'candidatos_base': L.todos_candidatos(), 'anexos': L.anexos(), 'maestro': 'IND',
             'codigos': ['IND', 'BLQ', 'B12', 'B13', 'B23', 'T123'],
             'pendientes': {c: p['celdas'] for c, p in pend.items() if p['celdas']},
-            'libreoffice': w.puede_recalcular()}
+            'libreoffice': w.puede_recalcular(),
+            'estructura_t123': ESTR.resumen(w) if w.ready else None}
 
 
 @app.get('/api/libro/resultado/{nombre}')
@@ -1333,7 +1335,11 @@ async def comparar_dimensionado(req: Request):
     try:
         pd, pm = CMP.ruta(w, b.get('dim')), CMP.ruta(w, b.get('mdc'))
         code = next((m['code'] for m in w.mdcs if os.path.abspath(m['path']) == pm), b.get('code'))
-        return CMP.comparar_dimensionado(pd, pm, code)
+        res = CMP.comparar_dimensionado(pd, pm, code)
+        if res.get('aviso_t123'):                        # solo si el Integral del proyecto no calza en las filas de Mesa
+            est = ESTR.del_proyecto(w) if w.ready and code == 'T123' and pm == os.path.abspath(w.by_code('T123')['path']) else None
+            res['aviso_t123'] = est is None or any(est.k(r, c) != 0 for r in range(3, 25) for c in range(22, 82))
+        return res
     except (ValueError, KeyError) as e:
         raise HTTPException(400, str(e))
 

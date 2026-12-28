@@ -51,7 +51,8 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(AQUI, 'mdc_studio', 'app'))
 sys.path.insert(0, AQUI)
 from xlsx_io import write_package  # noqa: E402
-from revisar_libro import MDC, buscar, vinculos, nombre_archivo, T123_CORRIDAS  # noqa: E402
+from revisar_libro import MDC, buscar, vinculos, nombre_archivo  # noqa: E402
+import estructura_integral as EI  # noqa: E402
 
 HOJAS_ANEXO = re.compile(r'^0\d_')
 HOJAS_TRABAJO = {'Hoja1', 'Hoja2', 'Hoja3'}
@@ -140,28 +141,44 @@ def cambios_origen(base, nuevo, solo=None, excl=(), log=print):
     return cambios
 
 
-def corrida_t123(h, cel):
-    """Celda de Dimensionamiento de T123 afectada por el corrimiento de 4 columnas (filas conocidas, columnas M+).
-    Las columnas hasta L (perfil, FTE, sueldos) están alineadas con los otros MdC."""
+FUERA_T123 = 'Integral: columna sin calce con el Indep (manual)'
+
+
+def estructura(files, leidos):
+    """Dimensionamiento del Integral medido contra el del Indep (estructura_integral). leidos = {código: leer(...)}
+    con lo ya leído; se completa con lo que falte. None si el libro no tiene los dos."""
+    if 'IND' not in files or 'T123' not in files:
+        return None
+    for c in ('IND', 'T123'):
+        if c not in leidos:
+            leidos[c] = leer(files[c])
+    return EI.medir(leidos['IND'][0].get('Dimensionamiento', {}), leidos['T123'][0].get('Dimensionamiento', {}))
+
+
+def corrida_t123(h, cel, est=None):
+    """¿Esa celda de Dimensionamiento del Integral no calza con la misma del Indep (o no se pudo comprobar)?
+    Se mide con los datos (estructura_integral); las columnas hasta L (perfil, FTE, sueldos) siempre calzan.
+    Sin medición (est None) toda celda desde la M cuenta como sin calce: no se adivina."""
     if h != 'Dimensionamiento':
         return False
     fila = int(re.sub(r'\D', '', cel))
-    col = re.sub(r'\d', '', cel)
-    return fila in T123_CORRIDAS and (len(col), col) >= (1, 'M')
+    col = EI.ncol(re.sub(r'\d', '', cel))
+    if col < EI.COL_M:
+        return False
+    return est is None or est.k_integral(fila, col) != 0
 
 
-def clasificar_destino(d, cambios, dn, dv, origen=None):
+def clasificar_destino(d, cambios, dn, dv, origen=None, est=None):
     """Para un destino ya leído (dn normalizado, dv vínculos): filas del reporte, ediciones y conteo.
-    Si el origen es T123, sus celdas corridas de Dimensionamiento no se propagan (fuera de alcance)."""
+    Hacia o desde el Integral, las celdas de Dimensionamiento que no calzan con el Indep no se propagan
+    (est = estructura medida)."""
     ed = collections.defaultdict(dict)
     cnt = collections.Counter()
     filas = []
     for (h, cel), (antes, ahora) in sorted(cambios.items()):
         actual = dn.get(h, {}).get(cel)
-        if origen == 'T123' and corrida_t123(h, cel):
-            estado = 'fila corrida T123 (manual)'
-        elif d == 'T123' and corrida_t123(h, cel):
-            estado = 'fila corrida T123 (manual)'
+        if 'T123' in (origen, d) and corrida_t123(h, cel, est):
+            estado = FUERA_T123
         elif igual(actual, ahora):
             estado = 'ya estaba igual'
         elif igual(actual, antes):
@@ -183,15 +200,21 @@ def detectar(files, origen, base, solo=None, excl=(), destinos=None, log=print):
     Devuelve {'cambios', 'filas', 'edits_por': {d: (ediciones, fórmulas crudas)}, 'conteo': {d: Counter},
     'vmaps': {d: vínculos del destino}}."""
     log(f'Leyendo origen actual {os.path.basename(files[origen])} …')
-    nuevo, _c, _v = leer(files[origen])
+    leidos = {origen: leer(files[origen])}
+    nuevo = leidos[origen][0]
     cambios = cambios_origen(base, nuevo, solo, excl, log)
     out = {'cambios': cambios, 'filas': [], 'edits_por': {}, 'conteo': {}, 'vmaps': {}}
     if not cambios:
         return out
-    for d in [d for d in MDC if d != origen and (not destinos or d in destinos)]:
+    lista = [d for d in MDC if d != origen and (not destinos or d in destinos)]
+    est = estructura(files, leidos) if 'T123' in [origen] + lista else None
+    if est is not None:
+        out['estructura_t123'] = est.texto()
+        log(est.texto())
+    for d in lista:
         log(f'Leyendo {d} …')
-        dn, dc, dv = leer(files[d])
-        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, origen)
+        dn, dc, dv = leidos.pop(d, None) or leer(files[d])
+        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, origen, est)
         out['filas'] += filas
         out['edits_por'][d] = (ed, dc)
         out['conteo'][d] = cnt
@@ -244,7 +267,8 @@ def main():
     base = cargar_base(base_pkl)
     print(f'Línea base de {a.origen}: {base["archivo"]} ({base["fecha"][:16]})')
     print(f'Leyendo origen actual {os.path.basename(files[a.origen])} …', flush=True)
-    nuevo, _c, _v = leer(files[a.origen])
+    leidos = {a.origen: leer(files[a.origen])}
+    nuevo = leidos[a.origen][0]
     solo = set(x.strip() for x in a.hojas.split(',')) if a.hojas else None
     excl = set(x.strip() for x in a.excluir_hojas.split(',')) if a.excluir_hojas else set()
     cambios = cambios_origen(base, nuevo, solo, excl, log)
@@ -255,11 +279,14 @@ def main():
         return
 
     destinos = [d for d in MDC if d != a.origen and (not a.destinos or d in a.destinos.split(','))]
+    est = estructura(files, leidos) if 'T123' in [a.origen] + destinos else None
+    if est is not None:
+        print(est.texto())
     filas_rep, edits_por = [], {}
     for d in destinos:
         print(f'Leyendo {d} …', flush=True)
-        dn, dc, dv = leer(files[d])
-        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, a.origen)
+        dn, dc, dv = leidos.pop(d, None) or leer(files[d])
+        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, a.origen, est)
         filas_rep += filas
         edits_por[d] = (ed, dc)
         print(f'   {d}: ' + ', '.join(f'{k} {v}' for k, v in cnt.most_common()))

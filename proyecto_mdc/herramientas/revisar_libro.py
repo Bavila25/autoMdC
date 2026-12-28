@@ -36,6 +36,8 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 
+import estructura_integral as EI  # noqa: E402  (misma carpeta)
+
 warnings.filterwarnings('ignore')
 
 MDC = {'IND': 'Independiente', 'BLQ': 'Bloques', 'B12': 'EndUserCanales',
@@ -47,8 +49,8 @@ LS_INICIO = [(3, 1), (25, 2), (47, 3), (60, 4), (61, 5), (64, 6), (66, 7), (67, 
 HOJAS_ESCENARIO = {'Dimensionamiento', 'Costos Relacionados'}
 HOJAS_ANEXO = re.compile(r'^0\d_')
 HOJAS_TRABAJO = {'Hoja1', 'Hoja2', 'Hoja3'}
-T123_CORRIDAS = set(list(range(3, 12)) + [15, 16] + list(range(19, 25)) + list(range(26, 34)) +
-                    list(range(35, 43)) + [45, 46] + list(range(59, 64)) + list(range(73, 80)))
+# Las filas «corridas» del Integral ya no van en una lista fija (T123_CORRIDAS, hasta el 28-12-2026): se miden con
+# los datos en estructura_integral.py.
 
 
 def ls_de_fila(r):
@@ -192,6 +194,8 @@ def analizar(files, log=print):
 
     # ---------- B/D. atípicos ----------
     atipicos, escenario = [], []
+    est = (EI.medir(F['IND'].get('Dimensionamiento', {}), F['T123'].get('Dimensionamiento', {}))
+           if 'IND' in F and 'T123' in F else None)                # Integral medido contra el Indep
     comunes = set.intersection(*[set(F[c]) for c in MDC])
     for hoja in sorted(comunes):
         if HOJAS_ANEXO.match(hoja) or hoja in HOJAS_TRABAJO:
@@ -218,8 +222,9 @@ def analizar(files, log=print):
                 ls = ls_de_fila(fila) if hoja == 'Dimensionamiento' else None
                 if ls and ls not in ALCANCE[r]:
                     continue
-                if r == 'T123' and hoja == 'Dimensionamiento' and fila in T123_CORRIDAS:
-                    continue
+                if r == 'T123' and hoja == 'Dimensionamiento' and \
+                        (est is None or est.k_integral(fila, EI.ncol(re.sub(r'\d', '', cel))) != 0):
+                    continue                                       # esa celda del Integral no calza con la del Indep
                 tipo = ('vínculo a contramano' if es_externa(vals[r]) and not es_externa(mval)
                         else 'un MdC distinto a los otros 5')
                 escenario.append([hoja, fila, cel, r, tipo, str(vals[r])[:120], str(mval)[:120]])
@@ -239,6 +244,7 @@ def analizar(files, log=print):
                         ', '.join(u[:8]) + (' …' if len(u) > 8 else ''), dest])
     vin_alerta = [x for x in vin if x[3] in ('ROTO / irreconocible', 'MdC de OTRA versión') and x[4] > 0]
     return {'files': files, 'param_rows': param_rows, 'atipicos': atipicos, 'escenario': escenario,
+            'estructura_t123': est.texto() if est is not None else None,
             'vin': vin, 'vin_alerta': vin_alerta, 'V': V, 'USOS': USOS,
             'agrup': collections.Counter((x[0], x[3], x[4]) for x in atipicos),
             'agrup_e': collections.Counter((x[0], x[3], x[4]) for x in escenario)}

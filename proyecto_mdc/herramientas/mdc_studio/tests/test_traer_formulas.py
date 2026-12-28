@@ -19,6 +19,7 @@ from unittest.mock import patch
 import openpyxl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app import traer as T, vinculos as V, xlsx_io  # noqa: E402
 from app.model import Workspace, igual  # noqa: E402
 from app.visor import Visor  # noqa: E402
@@ -146,6 +147,24 @@ class FormulasDelMismoLibro(Base):
                 T.previa(self.ws, self.vis, b)
 
 
+class IntegralCorrido(Base):
+    """En el archivo del Integral la fila 25 trae M:V corrido 4 columnas a la izquierda y las demás están alineadas
+    con el Indep: Traer fórmulas lo ve con los datos (estructura medida), no con una lista fija de filas."""
+    def preparar(self):
+        from test_estructura import fila, hoja
+        dim = lambda **k: {('Dimensionamiento', a): v for a, v in hoja(fila(r, **({'k_mv': -4} if r == 25 else {}))
+                                                                       if k.get('corrida') else fila(r)
+                                                                       for r in range(20, 31)).items()}
+        crear(self.ori / IND, formulas=dim())
+        crear(self.ori / INT, 3.0, formulas=dim(corrida=True))
+
+    def test_filas_corridas_del_integral_se_ven_en_los_datos(self):
+        self.ws.edit('Dimensionamiento', [{'code': 'IND', 'addr': a, 'content': "='LS1'!G250"} for a in ('Q25', 'Q26')])
+        f = self.filas(self.pedir(['T123'], 'Dimensionamiento', 'Q25:Q26'))
+        self.assertEqual({a: x['estado'] for a, x in f.items()}, {'Q25': 'omitida', 'Q26': 'cambia'})
+        self.assertIn('corridas', f['Q25']['notas'][0])
+
+
 class Vinculos(Base):
     """El Indep y Bloques tienen el mismo libro de apoyo en distinto número; Bloques sigue al Indep; el Integral no
     tiene ningún vínculo."""
@@ -191,13 +210,6 @@ class Vinculos(Base):
         f = self.filas(self.pedir(['BLQ'], 'Dimensionamiento', 'Q3:Q5'))
         self.assertEqual([f[a]['estado'] for a in ('Q3', 'Q4', 'Q5')], ['igual', 'igual', 'cambia'])
         self.assertEqual((f['Q5']['despues'], f['Q5']['valor_despues']), ("='[3]LS1'!G248", 248))
-
-    def test_filas_corridas_del_integral_se_ven_en_los_datos(self):
-        self.ws.edit('Dimensionamiento', [{'code': c, 'addr': a, 'content': v} for c, a, v in (
-            ('IND', 'Q25', "='LS1'!G246"), ('IND', 'Q60', "='LS1'!G247"), ('IND', 'Q27', "='LS1'!G248"),
-            ('T123', 'M25', "='LS1'!G246"), ('T123', 'Q25', '=F25'), ('T123', 'Q60', "='LS1'!G250"))])
-        f = self.filas(self.pedir(['T123'], 'Dimensionamiento', 'Q25:Q60'))
-        self.assertEqual({a: x['estado'] for a, x in f.items()}, {'Q25': 'omitida', 'Q27': 'omitida', 'Q60': 'cambia'})
 
     def test_no_corta_ni_agrega_vinculos_si_la_formula_ya_es_la_misma(self):
         self.ws.edit('Dimensionamiento', [{'code': 'BLQ', 'addr': 'Q6', 'content': "='LS1'!G249"}])      # la lee de su libro

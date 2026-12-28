@@ -168,7 +168,8 @@ Pestaña **Simulador**: probar «qué pasa si…» sin tocar el proyecto.
   - **Tasas por banda** ± %: `INDRA RATES`, columna E desde la fila 40 (cada perfil toma la de su banda).
   - **Sueldos** ± %: Dimensionamiento columna I (filas 3-79), todas las LS o solo las marcadas. Los sueldos con
     fórmula quedan `=(fórmula)*1,05`, salvo los que leen otro sueldo (ya suben con él).
-  - **FTE** ± %: Dimensionamiento F, H y la curva mensual S:CC (en las filas corridas del Integral, W:CG).
+  - **FTE** ± %: Dimensionamiento F, H y la curva mensual S:CC. En el Integral, las mismas columnas según su estructura
+    medida (ver «Estructura del Integral», sección 8); si en una fila no se puede comprobar, la palanca no se aplica y lo dice.
   - **Horas para la tasa** (`CALCULA_TASA3!AE15`, re-enlaza las horas fijas a `$AE$15`), **horas/año del MdC**,
     **tipo de cambio**, **interruptor de IA**, Security año 5. Se agregan palancas de una celda en
     `workspace/parametros.json` (`[{"id", "label", "sheet", "cells": ["C12"]}]`).
@@ -220,8 +221,18 @@ después), la reutiliza. Sin cambios en el registro usa los archivos subidos tal
    - **c. Registrar**: las celdas *se propaga* pasan al **Registro** (una entrada por MdC y hoja, reversibles).
      Los conflictos (valor propio del escenario) no se tocan, salvo los que marque: esos toman el valor del origen.
      Luego **Actualizar todo**.
-   - T123: el corrimiento de Dimensionamiento afecta solo las columnas M en adelante de las filas conocidas; perfil,
-     FTE y sueldos (hasta L) se propagan hacia y desde T123.
+   - T123: se propaga todo lo que calza con el Indep según la estructura medida (abajo); perfil, FTE y sueldos (hasta
+     L) siempre. Lo que no calza queda como «Integral: columna sin calce con el Indep (manual)».
+
+**Estructura del Integral** (`herramientas/estructura_integral.py`, `app/estructura.py`): el Dimensionamiento del
+Integral puede venir corrido respecto del Indep (en rondas viejas, M:V corrido 4 columnas a la izquierda y la curva 4 a la
+derecha). La app ya no usa una lista fija de filas: mide, fila por fila y por tramo (M:V, W:CC, CD en adelante), con qué
+corrimiento calza la forma de cada celda (fórmula en referencias relativas, número, texto) con la del Indep, sobre los
+archivos tal como se subieron. Con eso trabajan la palanca FTE, la propagación (Libro y paquetes), Traer fórmulas y la
+revisión del libro. Si un tramo no calza con ningún corrimiento, o hay dos posibles, queda **sin demostrar** y ahí no se
+escribe. La vista Libro muestra el resultado. Con la Ronda 3 corregida (`_penalidades`) el Integral calza entero con el Indep
+en la zona de trabajo; la lista fija anterior marcaba 47 filas como corridas y la palanca FTE escribía en columnas
+equivocadas (no multiplicaba S:V y sí CD:CG). Pruebas: `tests/test_estructura.py`.
 
 **Sueldos y precio**: la hoja LS traduce el sueldo de Dimensionamiento (columna I) a una banda de tarifa
 (`LSn!F`, p. ej. «R3-Analista I · 82,58»). Un cambio de sueldo mueve el precio solo si cruza de banda.
@@ -420,7 +431,7 @@ ajustar el margen, actualizar el Anexo y revisar. Se arma una **receta** y la ap
 **La receta** (columna izquierda; cada parte con los MdC a los que aplica):
 1. **Propagar desde el Indep**: lo editado en el Indep pasa a los otros MdC **solo donde la celda estaba igual al Indep**.
    - Los valores propios de cada escenario no se tocan: salen como conflicto.
-   - No toca las hojas del Anexo dentro del MdC (02-08), fórmulas con vínculo externo ni el Dimensionamiento corrido del Integral (columnas M en adelante).
+   - No toca las hojas del Anexo dentro del MdC (02-08), fórmulas con vínculo externo ni las celdas del Dimensionamiento del Integral que no calzan con el Indep (estructura medida, sección 8).
 2. **Palancas**: IPC, tasas por banda, sueldos, FTE, horas para la tasa, horas/año, tipo de cambio, IA y Security año 5 (las mismas del Simulador).
    - Las de % se aplican sobre el valor de cada celda: cada MdC conserva sus diferencias.
    - Ejecutar dos veces la misma receta suma dos veces.

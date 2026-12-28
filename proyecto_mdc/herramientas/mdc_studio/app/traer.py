@@ -27,7 +27,7 @@ from starlette.concurrency import run_in_threadpool
 from . import archivos as AR
 from . import comparar as CMP
 from . import vinculos as V
-from .escenario import RL
+from . import estructura as ESTR
 from .model import canon, igual, is_formula, parse_input
 from .xlsx_io import ERRORS
 
@@ -412,16 +412,14 @@ def estimar(f, leer):
 
 
 # ====================================================================== vista previa y aplicar
-TASA = re.compile(r"LS\d+'?!\$?G\$?\d+")
-
-
-def _corrida(contenido, code, hoja, fila, col):
-    """¿Esa celda está en la parte corrida del Dimensionamiento del Integral (4 columnas a la izquierda desde la M)?
-    Se ve en la fila: la tasa (LSn!G…) va en Q; si está en M, la fila está corrida. Si no hay tasa, la lista fija."""
-    if code != 'T123' or hoja != 'Dimensionamiento' or col < ci('M'):
-        return False
-    tasa = lambda c: bool(TASA.search(x)) if is_formula(x := contenido(hoja, f'{c}{fila}')) else False
-    return True if tasa('M') else False if tasa('Q') else fila in RL.T123_CORRIDAS
+def _estructura_fuente(ws, f):
+    """Estructura medida del Dimensionamiento de la fuente, si es un Integral (del proyecto o un archivo de afuera)."""
+    if f.escenario != 'T123':
+        return None
+    if f.code == 'T123':
+        return ESTR.del_proyecto(ws)
+    celdas = {a: (v or [None])[0] for a, v in ((f.datos or {}).get(ESTR.HOJA) or {'cells': {}})['cells'].items()}
+    return ESTR.de_celdas(ws, celdas)
 
 
 def _valorar(ws, ad, hoja_d, filas):
@@ -488,6 +486,8 @@ def _calcular(ws, visor, b):
             elif v not in (None, ''):
                 constantes += 1
     salida, val = [], Valores(ws)
+    est_d = ESTR.del_proyecto(ws) if 'T123' in destinos and hoja_d == ESTR.HOJA else None
+    est_o = _estructura_fuente(ws, f) if hoja_o == ESTR.HOJA else None
     for code in destinos:
         ad = Adaptador(ws, f, code, val)
         if hoja_d.upper() not in ad.hojas:
@@ -503,7 +503,12 @@ def _calcular(ws, visor, b):
             try:
                 if isinstance(v, dict) or isinstance(antes, dict):
                     raise NoSePuede('fórmula matricial: solo en Excel')
-                if _corrida(lambda h, a: ws.contenido_actual(code, h, a), code, hoja_d, fd, cd) != _corrida(f.contenido, f.escenario, hoja_o, r, c):
+                k_d = ESTR.k_celda(est_d, code, hoja_d, fd, cd)       # corrimiento respecto del Indep, medido
+                k_o = ESTR.k_celda(est_o, f.escenario, hoja_o, r, c)
+                if k_d is None or k_o is None:
+                    raise NoSePuede('en el Integral no se pudo comprobar a qué columna del Indep corresponde esta celda '
+                                    'del Dimensionamiento')
+                if k_d != k_o:
                     raise NoSePuede('en el Integral estas columnas del Dimensionamiento están corridas')
                 x['despues'], x['notas'] = ad.adaptar(hoja_o, a_o, hoja_d, a_d, v)
                 # misma fórmula: no se toca, la lea de su libro o por vínculo (así no se corta el que sigue al Indep)

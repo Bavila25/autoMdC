@@ -274,7 +274,7 @@ function cpDim(d) {
   const series = [['Dimensionado (total)', d.tot_dim, 'var(--acc)'], ...Object.entries(d.tot_grupo).map(([g, v], i) => [`MdC · ${g}`, v, i ? '#9ca3af' : '#16a34a'])];
   const mx = Math.max(1, ...series.flatMap(s => s[1]));
   let h = `<h3>${esc(d.dimensionado)} <span class="sub">frente a</span> ${esc(d.code ? AL(d.code) : '')} · ${esc(lnCortoNombre(d.mdc))}</h3>`;
-  if (d.aviso_t123) h += '<p class="warn">Integral tiene el corrimiento de columnas en varias filas de Mesa: la curva mensual se lee corrida en esas filas.</p>';
+  if (d.aviso_t123) h += '<p class="warn">En el Integral, algunas filas de Mesa no calzan con las columnas del Indep (vea «Estructura del Integral» en Libro): la curva mensual de esas filas puede leerse corrida.</p>';
   h += '<div class="dmbars">' + anios.map((a, k) => `<div class="dmyr"><b>Año ${a}</b>${series.map(([n, v, c]) =>
     `<div class="dmrow"><span>${esc(n)}</span><i style="width:${(100 * v[k] / mx).toFixed(1)}%;background:${c}"></i><em>${NF2.format(v[k])}</em></div>`).join('')}</div>`).join('') + '</div>';
   if (d.tot_dim[4] === 0) h += '<p class="warn">El Dimensionado deja el año 5 en 0 FTE (dimensiona 4 años); el MdC sí tiene año 5. Compare los años 1 a 4.</p>';

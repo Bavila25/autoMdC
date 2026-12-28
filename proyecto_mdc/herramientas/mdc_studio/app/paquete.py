@@ -24,9 +24,10 @@ import time
 import uuid
 
 from . import metricas
+from . import estructura as ESTR
 from . import archivos as AR
 from .anexo_vivo import ALIAS, COLS, GA, AnexoVivo
-from .escenario import RL, Escenarios
+from .escenario import Escenarios
 from .model import canon, is_formula, md5, now_iso
 from .xlsx_io import ERRORS as ERRORES
 from .sim import ALCANCE_LS, LS_NOMBRES
@@ -198,6 +199,7 @@ def propagacion(ws, origen='IND', destinos=None):
     cambios = {d: [] for d in destinos}
     conteo = {d: {'propaga': 0, 'igual': 0, 'conflicto': 0, 'corrida': 0, 'sin_hoja': 0} for d in destinos}
     conflictos = []
+    est = ESTR.del_proyecto(ws) if 'T123' in destinos else None   # Integral medido contra el Indep (no lista fija)
     for s, a, v in sorted(celdas):
         o_orig = ws.original_content(origen, s, a)
         m = re.fullmatch(r'([A-Z]+)(\d+)', a)
@@ -205,9 +207,9 @@ def propagacion(ws, origen='IND', destinos=None):
             if d not in ws.meta.get(s, {}).get('present', []):
                 conteo[d]['sin_hoja'] += 1
                 continue
-            if d == 'T123' and s == 'Dimensionamiento' and m and int(m.group(2)) in RL.T123_CORRIDAS \
-                    and _ncol(m.group(1)) >= _ncol('M'):
-                conteo[d]['corrida'] += 1                    # Integral corrido 4 columnas desde la M: fuera de alcance
+            if d == 'T123' and s == 'Dimensionamiento' and m and \
+                    (est.k(int(m.group(2)), _ncol(m.group(1))) if est else (0 if _ncol(m.group(1)) < 13 else None)) != 0:
+                conteo[d]['corrida'] += 1                    # en el Integral esa celda no calza con la del Indep
                 continue
             actual = ws.contenido_actual(d, s, a)
             if canon(actual) == canon(v) and is_formula(actual) == is_formula(v):
@@ -481,7 +483,11 @@ class Paquetes:
         # 2. palancas
         pals = []
         for p in r['palancas']:
-            ch = self._cambios_palanca(ws, p)
+            try:
+                ch = self._cambios_palanca(ws, p)
+            except ValueError as e:                      # p. ej. FTE en un Integral sin correspondencia demostrada
+                bloqueos.append(str(e))
+                ch = []
             por = {}
             for x in ch:
                 por[x['code']] = por.get(x['code'], 0) + 1
@@ -502,7 +508,9 @@ class Paquetes:
                     if fuera and vals and vals != {round(float(p['valor']), 4)}:
                         avisos.append(f'{cat["label"]}: {_als(fuera)} quedarían con otro supuesto de horas.')
             if p['id'] == 'fte' and 'T123' in p['codes']:
-                avisos.append('FTE en el Integral: en sus filas corridas se usa la curva W:CG (Dimensionamiento desplazado).')
+                est = ESTR.del_proyecto(ws)
+                if est is not None and not est.alineada():
+                    avisos.append('FTE en el Integral: ' + est.texto() + ' La palanca sigue esa estructura.')
         out['palancas'] = pals
         if pals:
             out['pasos'].append({'id': 'palancas', 'celdas': sum(p['celdas'] for p in pals),

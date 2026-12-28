@@ -190,6 +190,7 @@ class Libro:
             'vinculos': [x[:6] for x in res['vin']],
             'vinculos_alerta': [x[:6] for x in res['vin_alerta']],
             'grafo': self._grafo(res, actuales),
+            'estructura_t123': res.get('estructura_t123'),
         }
         self.guardar('revision', data)
         self._log(f'Revisión lista: {len(data["atipicos"])} atípicos, {len(data["escenario"])} filas de escenario, '
@@ -315,7 +316,7 @@ class Libro:
                 'opciones': op, 'n_cambios': len(res['cambios']), 'por_hoja': por_hoja.most_common(),
                 'conteo': {d: dict(c) for d, c in res['conteo'].items()},
                 'propagables': {d: sum(len(x) for x in ed.values()) for d, (ed, _c) in res['edits_por'].items()},
-                'filas': filas, 'registrado': None}
+                'filas': filas, 'registrado': None, 'estructura_t123': res.get('estructura_t123')}
         self.guardar('propagacion', data)
         self._log(f'{len(res["cambios"])} celdas cambiaron en {origen} desde la línea base')
 
