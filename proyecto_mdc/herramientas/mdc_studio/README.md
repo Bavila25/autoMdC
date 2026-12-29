@@ -231,12 +231,29 @@ después), la reutiliza. Sin cambios en el registro usa los archivos subidos tal
    - **a. Línea base**: cómo estaba el origen antes de editarlo. Al subir uno nuevo en *Archivos*, el anterior queda en
      *retirados* y se puede elegir como base.
    - **b. Revisar**: cada celda que cambió en el IND se clasifica por destino: *se propaga* (el destino estaba igual al IND),
-     *conflicto* (valor propio del escenario), *ya estaba igual* o *fila corrida T123* (fuera de alcance).
+     *conflicto* (valor propio del escenario), *ya estaba igual*, *sin calce* (no es la misma fila o columna que en
+     el origen; ver «Regla de propagación» abajo), *sin hoja en el destino* o *Integral: columna sin calce* (fuera de alcance).
    - **c. Registrar**: las celdas *se propaga* pasan al **Registro** (una entrada por MdC y hoja, reversibles).
      Los conflictos (valor propio del escenario) no se tocan, salvo los que marque: esos toman el valor del origen.
      Luego **Actualizar todo**.
    - T123: se propaga todo lo que calza con el Indep según la estructura medida (abajo); perfil, FTE y sueldos (hasta
      L) siempre. Lo que no calza queda como «Integral: columna sin calce con el Indep (manual)».
+
+**Regla de propagación** (`herramientas/propagacion.py`, la misma para el Registro y la línea base): antes de escribir
+una celda en un destino se comprueba que **la fila y la columna sean las mismas** que en el origen, con los textos y la
+forma de las fórmulas de los originales (los números no cuentan: cambian entre escenarios).
+- Una fila con rótulos se identifica por sus rótulos; si en el destino está corrida (fila insertada, tabla movida
+  hasta 6 posiciones) o los rótulos no coinciden, la celda queda **sin calce** y no se escribe.
+- Una fila sin textos ni fórmulas (solo números) se decide por sus vecinas: si las de arriba y abajo calzan, calza; si
+  no, queda sin calce. También queda sin calce si en el destino esa fila está vacía y en el origen no.
+- Un bloque de fórmulas que en el destino se movió de lugar con el rótulo de la fila quieto (PARAMETERS 223-227 en las
+  combinaciones) también queda sin calce.
+- Recién después se mira el valor: *se propaga* si el destino tenía el valor del origen (el original o uno intermedio
+  del Registro), *ya estaba igual*, o *conflicto* si es un valor propio del escenario. Dos números que solo difieren
+  en el último decimal de la máquina cuentan como iguales.
+- Cada celda sin calce sale con su motivo («la fila está corrida -1 en el destino», …) en la vista previa y en el
+  resultado. Medido en la Ronda 3: de unas 420.000 celdas en sincronía por MdC bloquea entre 1 y 86, todas en sitios
+  donde la estructura de verdad difiere.
 
 **Estructura del Integral** (`herramientas/estructura_integral.py`, `app/estructura.py`): el Dimensionamiento del
 Integral puede venir corrido respecto del Indep (en rondas viejas, M:V corrido 4 columnas a la izquierda y la curva 4 a la
@@ -446,6 +463,7 @@ ajustar el margen, actualizar el Anexo y revisar. Se arma una **receta** y la ap
 1. **Propagar desde el Indep**: lo editado en el Indep pasa a los otros MdC **solo donde la celda estaba igual al Indep**.
    - Los valores propios de cada escenario no se tocan: salen como conflicto.
    - No toca las hojas del Anexo dentro del MdC (02-08), fórmulas con vínculo externo ni las celdas del Dimensionamiento del Integral que no calzan con el Indep (estructura medida, sección 8).
+   - Tampoco las celdas **sin calce**: fila o columna que en el destino no es la misma que en el Indep (regla de propagación, sección 8). Salen en la vista previa con su motivo.
 2. **Palancas**: IPC, tasas por banda, sueldos, FTE, horas para la tasa, horas/año, tipo de cambio, IA y Security año 5 (las mismas del Simulador).
    - Las de % se aplican sobre el valor de cada celda: cada MdC conserva sus diferencias.
    - Ejecutar dos veces la misma receta suma dos veces.

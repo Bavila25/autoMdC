@@ -191,12 +191,13 @@ function propagacionHtml(e, prop) {
   h += `<div class="paso"><span class="n">b</span><div><b>Revisar qué se propagaría</b> (no escribe nada)
     <div class="acc"><input id="pHojas" class="inp" placeholder="Solo hojas (coma)"><input id="pExcl" class="inp" placeholder="Excluir hojas (coma)"><input id="pDest" class="inp" placeholder="Solo destinos (Bloques, EU+Can…)">
     <button id="btnPropRev" class="primary" ${!b || ocupado() ? 'disabled' : ''}>Revisar</button></div>
-    <span class="hint">Ej. solo sueldos: «Dimensionamiento». Solo el interruptor de IA: «Costos Relacionados,ITO Palancas,CANALES Palancas». No se propagan hojas del Anexo ni Hoja1..3.</span></div></div>`;
+    <span class="hint">Ej. solo sueldos: «Dimensionamiento». Solo el interruptor de IA: «Costos Relacionados,ITO Palancas,CANALES Palancas». No se propagan hojas del Anexo ni Hoja1..3. Solo se escribe donde la fila y la columna son las mismas que en ${AL(O)} (textos y fórmulas iguales, medido contra la línea base); lo demás queda «sin calce» para revisar a mano.</span></div></div>`;
   h += `<div class="paso"><span class="n">c</span><div><b>Registrar</b>: las celdas «se propaga» (y los conflictos que marque) pasan al Registro, reversibles. Luego <b>Actualizar todo</b> (arriba) recalcula los MdC y rehace el Anexo 7.</div></div></div>`;
   if (!prop) return h + '</div>';
   const po = prop.origen || 'IND';
   const FUERA = 'Integral: columna sin calce con el Indep (manual)';
-  const estados = ['se propaga', 'ya estaba igual', 'conflicto: valor propio del escenario', 'conflicto: falta vínculo en destino', FUERA];
+  const SIN_CALCE = 'sin calce: no es la misma fila o columna que en el origen (manual)';
+  const estados = ['se propaga', 'ya estaba igual', 'conflicto: valor propio del escenario', 'conflicto: falta vínculo en destino', SIN_CALCE, FUERA, 'sin hoja en el destino'];
   for (const c of Object.values(prop.conteo || {})) if (c['fila corrida T123 (manual)']) c[FUERA] = (c[FUERA] || 0) + c['fila corrida T123 (manual)'];   // resultados de antes del 28-12
   h += `<h3>Resultado ${fechaCorta(prop.fecha)} · origen <b>${esc(AL(po))}</b> · ${NF0.format(prop.n_cambios)} celdas cambiaron <span class="sub">base ${esc(prop.base ? prop.base.archivo : '')}</span></h3>`;
   if (prop.n_cambios) {

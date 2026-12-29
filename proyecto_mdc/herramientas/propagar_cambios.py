@@ -27,6 +27,9 @@ Notas:
     se reescriben con el índice que corresponda en cada destino; si el destino no tiene ese
     vínculo, la celda queda como conflicto.
   - Hojas del Anexo dentro del MdC (01_..08_) y hojas de trabajo (Hoja1..3) no se propagan.
+  - La regla es la de propagacion.py (la misma de «Cambios automáticos» en la app): además de estar en sincronía con
+    la línea base, la fila y la columna del destino tienen que ser las mismas que en el origen (identidad estructural);
+    si no, la celda queda «sin calce» para revisión manual.
   - Integración: las filas de Dimensionamiento con corrimiento conocido no se propagan nunca
     (fuera de alcance por decisión del equipo) en las columnas M en adelante, que son las corridas; se listan
     para revisión manual. Las columnas hasta L (perfil, FTE, sueldos) están alineadas y se propagan en
@@ -53,6 +56,7 @@ sys.path.insert(0, AQUI)
 from xlsx_io import write_package  # noqa: E402
 from revisar_libro import MDC, buscar, vinculos, nombre_archivo  # noqa: E402
 import estructura_integral as EI  # noqa: E402
+import propagacion as PR  # noqa: E402
 
 HOJAS_ANEXO = re.compile(r'^0\d_')
 HOJAS_TRABAJO = {'Hoja1', 'Hoja2', 'Hoja3'}
@@ -87,9 +91,7 @@ def leer(path):
 
 
 def igual(a, b):
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
-        return abs(a - b) <= 1e-12 * max(1, abs(a))
-    return a == b
+    return PR.mismo_numero(a, b) or a == b
 
 
 def a_destino(valor, vmap_dest):
@@ -168,28 +170,38 @@ def corrida_t123(h, cel, est=None):
     return est is None or est.k_integral(fila, col) != 0
 
 
-def clasificar_destino(d, cambios, dn, dv, origen=None, est=None):
-    """Para un destino ya leído (dn normalizado, dv vínculos): filas del reporte, ediciones y conteo.
-    Hacia o desde el Integral, las celdas de Dimensionamiento que no calzan con el Indep no se propagan
-    (est = estructura medida)."""
+def clasificar_destino(d, cambios, dn, dv, origen=None, est=None, base=None, lineas_base=None):
+    """Para un destino ya leído (dn normalizado, dv vínculos): filas del reporte, ediciones y conteo, con la regla de
+    propagacion.py. base: {hoja: {celda: contenido}} de la línea base del origen, para la identidad estructural de
+    fila y columna (sin base no se mide: compatibilidad). Hacia o desde el Integral, las celdas de Dimensionamiento que
+    no calzan con el Indep no se propagan (est = estructura medida, por tramos).
+    lineas_base: {hoja: PR.lineas(...)} ya calculadas de la base (se comparten entre destinos)."""
     ed = collections.defaultdict(dict)
     cnt = collections.Counter()
     filas = []
+    calces = {}
+    lineas_base = {} if lineas_base is None else lineas_base
     for (h, cel), (antes, ahora) in sorted(cambios.items()):
         actual = dn.get(h, {}).get(cel)
-        if 'T123' in (origen, d) and corrida_t123(h, cel, est):
+        if h not in dn:
+            estado = PR.SIN_HOJA                           # como el Registro: esa hoja no existe en el destino
+        elif 'T123' in (origen, d) and corrida_t123(h, cel, est):
             estado = FUERA_T123
-        elif igual(actual, ahora):
-            estado = 'ya estaba igual'
-        elif igual(actual, antes):
-            val = a_destino(ahora, dv)
-            if val is None and ahora is not None:
-                estado = 'conflicto: falta vínculo en destino'
-            else:
-                estado = 'se propaga'
-                ed[h][cel] = val
         else:
-            estado = 'conflicto: valor propio del escenario'
+            motivo = None
+            if base is not None and not ('T123' in (origen, d) and h == 'Dimensionamiento'):
+                if h not in calces:
+                    if h not in lineas_base:
+                        lineas_base[h] = PR.lineas(base.get(h, {}))
+                    calces[h] = PR.Calce(lineas_base[h], PR.lineas(dn.get(h, {})))
+                motivo = calces[h].motivo_celda(cel)
+            estado = PR.decidir([antes], ahora, actual, igual, motivo)
+            if estado == PR.SE_PROPAGA:
+                val = a_destino(ahora, dv)
+                if val is None and ahora is not None:
+                    estado = 'conflicto: falta vínculo en destino'
+                else:
+                    ed[h][cel] = val
         cnt[estado] += 1
         filas.append([d, h, cel, estado, antes, ahora, actual])
     return filas, dict(ed), cnt
@@ -211,10 +223,11 @@ def detectar(files, origen, base, solo=None, excl=(), destinos=None, log=print):
     if est is not None:
         out['estructura_t123'] = est.texto()
         log(est.texto())
+    lineas_base = {}
     for d in lista:
         log(f'Leyendo {d} …')
         dn, dc, dv = leidos.pop(d, None) or leer(files[d])
-        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, origen, est)
+        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, origen, est, base['celdas'], lineas_base)
         out['filas'] += filas
         out['edits_por'][d] = (ed, dc)
         out['conteo'][d] = cnt
@@ -282,11 +295,11 @@ def main():
     est = estructura(files, leidos) if 'T123' in [a.origen] + destinos else None
     if est is not None:
         print(est.texto())
-    filas_rep, edits_por = [], {}
+    filas_rep, edits_por, lineas_base = [], {}, {}
     for d in destinos:
         print(f'Leyendo {d} …', flush=True)
         dn, dc, dv = leidos.pop(d, None) or leer(files[d])
-        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, a.origen, est)
+        filas, ed, cnt = clasificar_destino(d, cambios, dn, dv, a.origen, est, base['celdas'], lineas_base)
         filas_rep += filas
         edits_por[d] = (ed, dc)
         print(f'   {d}: ' + ', '.join(f'{k} {v}' for k, v in cnt.most_common()))

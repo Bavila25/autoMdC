@@ -64,12 +64,16 @@ def crear_mdc(ruta, hoja='02_Servicios', propio=None):
         p[f'B{120 + k}'] = f"='LS{ls_de(r)}'!F{r}"
         p[f'D{120 + k}'] = f'Perfil {r}'
     dim = wb.create_sheet('Dimensionamiento')
+    dim['A2'], dim['F2'], dim['I2'], dim['S2'] = 'Perfil', 'FTE', 'Sueldo', 'Mes 1'   # rótulos, como en el MdC real
     for r in range(3, 30):
+        dim[f'A{r}'] = f'Perfil {r}'
         dim[f'F{r}'], dim[f'I{r}'], dim[f'S{r}'] = 2, 1000.0, 2
     for k, v in (propio or {}).items():
         dim[k] = v
     pa = wb.create_sheet('PARAMETERS')
+    pa['K229'] = 'IPC'
     for i, col in enumerate('LMNOPQ'):
+        pa[f'{col}228'] = f'Año {i + 1}'
         pa[f'{col}229'] = 0.02
     servicios(wb.create_sheet(hoja))
     wb.save(ruta)
@@ -167,7 +171,7 @@ class PropagacionTests(Base):
         pr = P.propagacion(self.w, 'IND', ['BLQ'])
         self.assertEqual([(c['sheet'], c['addr'], c['content']) for c in pr['cambios']['BLQ']],
                          [('Dimensionamiento', 'I3', 1100.0)])
-        self.assertEqual(pr['conteo']['BLQ'], {'propaga': 1, 'igual': 1, 'conflicto': 1, 'corrida': 0, 'sin_hoja': 0})
+        self.assertEqual(pr['conteo']['BLQ'], {'propaga': 1, 'igual': 1, 'conflicto': 1, 'corrida': 0, 'sin_calce': 0, 'sin_hoja': 0})
         self.assertEqual(pr['conflictos'][0][:4], ['BLQ', 'Dimensionamiento', 'I4', 1300.0])   # valor propio: no se toca
         self.assertEqual(pr['celdas_origen'], 3)                                               # 02_Servicios no cuenta
 

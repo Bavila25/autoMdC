@@ -9,6 +9,9 @@ Reemplaza la lista fija revisar_libro.T123_CORRIDAS en la palanca FTE, la propag
   None = sin demostrar (quien escribe debe bloquear).
 Sin Indep o sin Integral en el proyecto no hay con qué medir: devuelve None y toda celda del Integral desde la M
 queda sin demostrar.
+
+calce(ws, origen, destino, hoja): identidad estructural de fila y columna entre la misma hoja de dos MdC
+(herramientas/propagacion.py), para la propagación. También sobre los archivos originales, guardado por su hash.
 """
 import os
 import sys
@@ -18,6 +21,7 @@ HERR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 if HERR not in sys.path:
     sys.path.insert(0, HERR)
 import estructura_integral as EI  # noqa: E402
+import propagacion as PR  # noqa: E402
 
 HOJA = 'Dimensionamiento'
 _cache, _lock = {}, threading.Lock()
@@ -59,6 +63,31 @@ def k_celda(est, code, hoja, fila, col):
     if code != 'T123' or hoja != HOJA or col < EI.COL_M:
         return 0
     return est.k_integral(fila, col) if est is not None else None
+
+
+_lineas = {}                                               # (hash, hoja) -> firmas de la hoja (PR.lineas)
+
+
+def _lineas_de(ws, code, hoja):
+    m = ws.by_code(code)
+    clave = (m['hash'], hoja)
+    with _lock:
+        if clave in _lineas:
+            return _lineas[clave]
+    x = PR.lineas({a: e[0] for a, e in (ws._sheet(m, hoja) or {}).items()})
+    with _lock:
+        if len(_lineas) > 400:                             # 300 hojas firmadas (50 × 6 MdC) retienen ≈ 105 MB
+            _lineas.clear()
+        _lineas[clave] = x
+    return x
+
+
+def calce(ws, origen, destino, hoja):
+    """PR.Calce entre esa hoja del origen y la del destino (en sus archivos originales). None si falta la hoja."""
+    for c in (origen, destino):
+        if c not in ws.meta.get(hoja, {}).get('present', []):
+            return None
+    return PR.Calce(_lineas_de(ws, origen, hoja), _lineas_de(ws, destino, hoja))
 
 
 def resumen(ws):

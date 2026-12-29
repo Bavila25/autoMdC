@@ -25,6 +25,7 @@ import uuid
 
 from . import metricas
 from . import estructura as ESTR
+import propagacion as PR  # noqa: E402  (herramientas/, puesto en sys.path por estructura)
 from . import archivos as AR
 from .anexo_vivo import ALIAS, COLS, GA, AnexoVivo
 from .escenario import Escenarios
@@ -187,47 +188,69 @@ def cambios_margen(code, margenes):
 
 
 # ====================================================================== propagación desde el maestro (registro)
+def _igual(a, b):
+    if is_formula(a) != is_formula(b):
+        return False
+    ca, cb = canon(a), canon(b)
+    return ca == cb or PR.mismo_numero(ca, cb)          # la misma igualdad numérica que propagar_cambios
+
+
 def propagacion(ws, origen='IND', destinos=None):
-    """Lo editado en el registro del origen, llevado a los destinos donde la celda estaba igual que en el origen.
-    -> {'cambios': {d: [cambio]}, 'conteo': {d: {...}}, 'conflictos': [[d, hoja, celda, origen, destino]]}"""
+    """Lo editado en el registro del origen, llevado a los destinos con la regla de herramientas/propagacion.py:
+    misma fila y columna que en el origen (identidad estructural, medida en los originales) y el destino en sincronía
+    con el origen antes del cambio (tenía el valor original del origen o uno intermedio del Registro).
+    -> {'cambios': {d: [cambio]}, 'conteo': {d: {...}}, 'conflictos': [[d, hoja, celda, origen, destino]],
+        'sin_calce': [[d, hoja, celda, motivo]]}"""
+    vacio = {'cambios': {}, 'conteo': {}, 'conflictos': [], 'sin_calce': [], 'celdas_origen': 0}
     if origen not in ws.codes:
-        return {'cambios': {}, 'conteo': {}, 'conflictos': [], 'celdas_origen': 0}
+        return vacio
     destinos = [d for d in (destinos or ws.codes) if d in ws.codes and d != origen]
     ed = ws.ediciones(origen)
     celdas = [(s, a, v) for s, cs in ed.items() if not (HOJAS_NO_PROPAGAR.match(s) or s in HOJAS_TRABAJO)
               for a, v in cs.items() if not (isinstance(v, str) and VINCULO.search(v))]
+    previos = {}                                          # (hoja, celda) -> valores que tuvo el origen en el Registro
+    for e in ws.journal:
+        for c in e['cells']:
+            if c['code'] == origen:
+                previos.setdefault((c['sheet'], c['addr']), []).extend((c['before'], c['after']))
     cambios = {d: [] for d in destinos}
-    conteo = {d: {'propaga': 0, 'igual': 0, 'conflicto': 0, 'corrida': 0, 'sin_hoja': 0} for d in destinos}
-    conflictos = []
+    conteo = {d: {'propaga': 0, 'igual': 0, 'conflicto': 0, 'corrida': 0, 'sin_calce': 0, 'sin_hoja': 0} for d in destinos}
+    conflictos, sin_calce, calces = [], [], {}
     est = ESTR.del_proyecto(ws) if 'T123' in destinos else None   # Integral medido contra el Indep (no lista fija)
     for s, a, v in sorted(celdas):
-        o_orig = ws.original_content(origen, s, a)
+        antes = [ws.original_content(origen, s, a)] + [x for x in previos.get((s, a), []) if not _igual(x, v)]
         m = re.fullmatch(r'([A-Z]+)(\d+)', a)
         for d in destinos:
             if d not in ws.meta.get(s, {}).get('present', []):
                 conteo[d]['sin_hoja'] += 1
                 continue
-            if d == 'T123' and s == 'Dimensionamiento' and m and \
-                    (est.k(int(m.group(2)), _ncol(m.group(1))) if est else (0 if _ncol(m.group(1)) < 13 else None)) != 0:
-                conteo[d]['corrida'] += 1                    # en el Integral esa celda no calza con la del Indep
-                continue
+            if d == 'T123' and s == 'Dimensionamiento':
+                if m and (est.k(int(m.group(2)), _ncol(m.group(1))) if est else (0 if _ncol(m.group(1)) < 13 else None)) != 0:
+                    conteo[d]['corrida'] += 1                # en el Integral esa celda no calza con la del Indep
+                    continue
+                motivo = None                                # el Dimensionamiento del Integral se mide por tramos (arriba)
+            else:
+                if (d, s) not in calces:
+                    calces[(d, s)] = ESTR.calce(ws, origen, d, s)
+                motivo = calces[(d, s)].motivo_celda(a) if calces[(d, s)] else 'sin hoja'
             actual = ws.contenido_actual(d, s, a)
-            if canon(actual) == canon(v) and is_formula(actual) == is_formula(v):
+            estado = PR.decidir(antes, v, actual, _igual, motivo)
+            if estado == PR.SIN_CALCE:
+                conteo[d]['sin_calce'] += 1
+                sin_calce.append([d, s, a, motivo])
+            elif estado == PR.YA_IGUAL:
                 conteo[d]['igual'] += 1
-                continue
-            d_orig = ws.original_content(d, s, a)
-            if isinstance(d_orig, dict):
+            elif isinstance(ws.original_content(d, s, a), dict):
                 conteo[d]['conflicto'] += 1                  # fórmula matricial: solo en Excel
                 conflictos.append([d, s, a, v, 'fórmula matricial'])
-                continue
-            if canon(d_orig) == canon(o_orig) and is_formula(d_orig) == is_formula(o_orig) \
-                    and canon(actual) == canon(d_orig):
+            elif estado == PR.SE_PROPAGA:
                 cambios[d].append({'code': d, 'sheet': s, 'addr': a, 'content': v})
                 conteo[d]['propaga'] += 1
             else:
                 conteo[d]['conflicto'] += 1
                 conflictos.append([d, s, a, v, actual])
-    return {'cambios': cambios, 'conteo': conteo, 'conflictos': conflictos, 'celdas_origen': len(celdas)}
+    return {'cambios': cambios, 'conteo': conteo, 'conflictos': conflictos, 'sin_calce': sin_calce,
+            'celdas_origen': len(celdas)}
 
 
 # ====================================================================== control de salida: errores nuevos
@@ -474,7 +497,8 @@ class Paquetes:
             tocados |= {d for d, v in pr['cambios'].items() if v}
             costos |= {d for d, v in pr['cambios'].items() if v}
             out['propagacion'] = {'conteo': pr['conteo'], 'conflictos': pr['conflictos'][:300],
-                                  'n_conflictos': len(pr['conflictos']), 'celdas_origen': pr['celdas_origen']}
+                                  'n_conflictos': len(pr['conflictos']), 'celdas_origen': pr['celdas_origen'],
+                                  'sin_calce': pr['sin_calce'][:300], 'n_sin_calce': len(pr['sin_calce'])}
             out['pasos'].append({'id': 'propagar', 'celdas': n,
                                  'detalle': f'{n} celdas a {_als(d for d, v in pr["cambios"].items() if v) or "ningún MdC"}'
                                             + (f' · {len(pr["conflictos"])} conflictos (no se tocan)' if pr['conflictos'] else '')})
@@ -703,7 +727,7 @@ class Paquetes:
                 for d, ch in pr['cambios'].items():
                     e = registrar(ch, f'Propagar Indep → {_alias(d)} ({len(ch)} celdas)')
                     n += len(e['cells']) if e else 0
-                rec['propagacion'] = {'conteo': pr['conteo'], 'conflictos': pr['conflictos'][:500]}
+                rec['propagacion'] = {'conteo': pr['conteo'], 'conflictos': pr['conflictos'][:500], 'sin_calce': pr['sin_calce'][:500]}
                 self._paso('propagar', 'listo', f'{n} celdas' + (f' · {len(pr["conflictos"])} conflictos sin tocar' if pr['conflictos'] else ''))
             self._corte()
             # 2. palancas

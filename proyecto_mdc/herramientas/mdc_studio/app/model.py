@@ -267,6 +267,7 @@ class Workspace:
         self.matrix = {}         # (a,b) -> n celdas distintas
         self._unified = OrderedDict()
         self._raw_mem = OrderedDict()
+        self._mem_lock = threading.Lock()     # el LRU de hojas: varios hilos leen hojas a la vez (precarga, vistas)
         self._grafo = None
         self._grafos_armando = False   # True mientras otros procesos arman los grafos de dependencias
         self._inertes = set()      # (code, hoja, celda, entrada): ediciones de las que no depende ninguna fórmula
@@ -384,17 +385,16 @@ class Workspace:
         if sheet not in idx:
             return None
         key = ('hoja', m['code'], sheet)
-        if key in self._raw_mem:
-            self._raw_mem.move_to_end(key)
-            return self._raw_mem[key]
-        data = cachepk.leer(self._cache_path(m['hash'], 'h%03d' % idx[sheet]['n']))
-        self._raw_mem[key] = data
-        n_sheets = sum(1 for k in self._raw_mem if k[0] == 'hoja')
-        while n_sheets > 60:
-            for k in list(self._raw_mem):
-                if k[0] == 'hoja':
-                    del self._raw_mem[k]; break
-            n_sheets -= 1
+        with self._mem_lock:
+            if key in self._raw_mem:
+                self._raw_mem.move_to_end(key)
+                return self._raw_mem[key]
+        data = cachepk.leer(self._cache_path(m['hash'], 'h%03d' % idx[sheet]['n']))   # fuera del candado: disco
+        with self._mem_lock:                       # recorrer el LRU mientras otro hilo lo cambia rompía la vista previa
+            self._raw_mem[key] = data
+            hojas = [k for k in self._raw_mem if k[0] == 'hoja']
+            for k in hojas[:max(0, len(hojas) - 60)]:
+                del self._raw_mem[k]
         return data
 
     def _en_procesos(self, fn, tareas, al_terminar=None, tope=TOPE_LECTURA):
